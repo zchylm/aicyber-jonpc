@@ -3,6 +3,7 @@ import type { AuthUser } from "../api/auth";
 import { authTokenKey } from "../api/auth";
 import { fetchSystemPreviews, prepareCartCheckout, type PreviewSystem } from "../api/systems";
 import { checkoutEnabled } from "../config/runtime";
+import { recordCommerceEvent } from "../analytics";
 import { useHistoryPanel } from "../hooks/useHistoryPanel";
 import "./ShoppingBag.css";
 
@@ -29,6 +30,7 @@ function ShoppingBag({ user }: { user: AuthUser | null }) {
 
 function AccountShoppingBag({ user, resumeAfterLoginRef }: { user: AuthUser | null; resumeAfterLoginRef: RefObject<PendingCheckout | null> }) {
   const [items, setItems] = useState<BagItem[]>(() => readBag(user));
+  const previousItems = useRef(items);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [isOpen, setIsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -37,6 +39,12 @@ function AccountShoppingBag({ user, resumeAfterLoginRef }: { user: AuthUser | nu
 
   useEffect(() => {
     if (user) window.localStorage.setItem(bagStorageKey(user.id), JSON.stringify(items));
+    const added = items.map(item => ({
+      ...item,
+      quantity: item.quantity - (previousItems.current.find(before => before.id === item.id)?.quantity ?? 0),
+    })).filter(item => item.quantity > 0);
+    previousItems.current = items;
+    recordCommerceEvent("add_to_cart", added);
   }, [items, user]);
 
   useEffect(() => {
@@ -87,6 +95,7 @@ function AccountShoppingBag({ user, resumeAfterLoginRef }: { user: AuthUser | nu
     try {
       const prepared = await prepareCartCheckout(token, checkoutItems.map((item) => ({ systemId: item.id, quantity: item.quantity })));
       window.localStorage.setItem(checkoutLinesKey(user.id, prepared.requestReference), JSON.stringify(removeIds));
+      recordCommerceEvent("begin_checkout", checkoutItems);
       dismiss();
       window.dispatchEvent(new CustomEvent("jonpc:order-requested"));
       window.dispatchEvent(new CustomEvent("jonpc:open-checkout", { detail: { requestReference: prepared.requestReference } }));

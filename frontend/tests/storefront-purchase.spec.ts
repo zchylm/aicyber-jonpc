@@ -224,6 +224,50 @@ const checkoutStyleUser = {
 };
 const checkoutCors = { 'access-control-allow-origin': '*' };
 
+test('GA4 measures product views, an actual cart addition and a prepared checkout', async ({ page, baseURL }) => {
+  const measurementId = process.env.VITE_JONPC_GA4_ID;
+  test.skip(!measurementId, 'Requires the GA4-enabled production build');
+  const googleTagRequests: string[] = [];
+  await page.route('https://www.googletagmanager.com/**', route => {
+    googleTagRequests.push(route.request().url());
+    return route.fulfill({ contentType: 'application/javascript', body: '' });
+  });
+  await page.route('https://jonpc.com.au/**', async route => {
+    const target = new URL(route.request().url());
+    if (target.pathname.startsWith('/api/')) return route.fallback();
+    const response = await route.fetch({ url: new URL(target.pathname + target.search, baseURL).href });
+    await route.fulfill({ response });
+  });
+  await page.addInitScript(() => localStorage.setItem('jonpc.auth.token', 'checkout-style-token'));
+  await page.route(url => url.pathname === '/api/auth/me', route => route.fulfill({ json: checkoutStyleUser, headers: checkoutCors }));
+  await page.route(url => url.pathname === '/api/cart/prepare', route => route.fulfill({
+    json: { requestReference: 'GA4-CART', totalCents: 219900 },
+    headers: { ...checkoutCors, 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type' },
+  }));
+  await page.route(url => url.pathname === '/api/orders/delivery/GA4-CART', route => route.fulfill({ status: 204, headers: checkoutCors }));
+
+  await page.goto('https://jonpc.com.au/products/strike-5060/?utm_source=discord');
+  await expect(page.getByRole('button', { name: 'Open account for Checkout Style QA' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add to cart' }).click();
+  await page.getByRole('button', { name: /Checkout 1 item/ }).click();
+  await expect(page.getByRole('button', { name: 'Continue to payment' })).toBeEnabled();
+
+  const commands = await page.evaluate(() => ((window as Window & { dataLayer: IArguments[] }).dataLayer)
+    .map(command => Array.from(command)));
+  expect(googleTagRequests).toEqual([`https://www.googletagmanager.com/gtag/js?id=${measurementId}`]);
+  expect(commands.find(command => command[0] === 'config')).toMatchObject([
+    'config', measurementId, { page_location: 'https://jonpc.com.au/products/strike-5060/?utm_source=discord' },
+  ]);
+  const events = commands.filter(command => command[0] === 'event');
+  expect(events.map(command => command[1])).toEqual(['view_item', 'add_to_cart', 'begin_checkout']);
+  for (const event of events) {
+    expect(event[2]).toMatchObject({ currency: 'AUD', items: [{ item_id: 'JON-STK-5060', quantity: 1 }] });
+  }
+  await page.goto('https://jonpc.com.au/products/strike-5060/?order=private');
+  await expect(page.getByRole('button', { name: 'Open account for Checkout Style QA' })).toBeVisible();
+  expect(googleTagRequests).toHaveLength(1);
+});
+
 test('checkout action is readable before hover on the mobile delivery form', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => localStorage.setItem('jonpc.auth.token', 'checkout-style-token'));

@@ -6,6 +6,7 @@ import CompanyFooter from "../components/CompanyFooter";
 import PcAdviceLink from "../components/PcAdviceLink";
 import PolicyPanel from "../components/PolicyPanel";
 import { openPolicy } from "../components/policyEvents";
+import { recordCommerceEvent } from "../analytics";
 import { gamingMemoryIntro, productHref, productModelSku, productModels, productName, productPages, productStartingPrice, systemRam } from "../data/productPages";
 import { navigationItems } from "../data/site";
 import { collections, pageMetadata, pageOptions, pageProduct, type StorefrontPage } from "./pages";
@@ -31,6 +32,12 @@ export default function StorefrontView({ page, systems, verified = false, error 
   // Match FounderDiscountService's integer-cent, half-up rounding; delivery is excluded.
   const saving = system && founderRate ? Math.floor((system.priceCents * founderRate + 5_000) / 10_000) : 0;
   const productPrice = system ? system.priceCents - saving : 0;
+  const viewedSku = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!system || viewedSku.current === system.sku) return;
+    viewedSku.current = system.sku;
+    recordCommerceEvent("view_item", [{ sku: system.sku, name: system.name, priceCents: productPrice, quantity: 1 }]);
+  }, [system, productPrice]);
   useEffect(() => {
     const target = purchaseActions.current;
     if (!target) return;

@@ -82,6 +82,7 @@ const policies: Record<PolicyId, Policy> = {
       { title: "What we collect", body: ["We collect account and contact details, delivery information, order and payment status, support messages, and security records needed to operate the service. We do not store full card numbers."] },
       { title: "How we use it", body: ["We use this information to provide quotes, process orders, arrange delivery, prevent misuse, provide support and meet legal obligations. Service providers process information only where needed to deliver these functions."] },
       { title: "Service providers", body: ["Information may be shared only as needed with payment processors, email and hosting providers, delivery carriers, professional advisers and authorities where required by law. JON. PC does not sell personal information."] },
+      { title: "Website analytics", body: ["We use Google Analytics to measure visits, product views, items added to the shopping bag, and checkout starts. Google Analytics uses cookies to help measure this activity. You can manage these cookies through your browser settings."] },
       { title: "Your choices", body: ["Email support@jonpc.com.au to request access or correction, or to raise a privacy concern. We will verify identity before disclosing account information and explain how the concern will be handled."] },
     ],
   },

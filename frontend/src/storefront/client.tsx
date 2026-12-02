@@ -13,6 +13,7 @@ import AiAssistant from "../components/AiAssistant";
 import { checkoutEnabled } from "../config/runtime";
 import { productModelSku, productPages } from "../data/productPages";
 import StorefrontView from "./StorefrontView";
+import { startAnalytics } from "../analytics";
 import { pageOptions, pageStructuredData, type StorefrontSnapshot } from "./pages";
 import "../index.css";
 import "../pages/JonPcHeroPage.css";
@@ -95,6 +96,7 @@ export function StorefrontCommerce() {
 
 const snapshotElement = document.getElementById("storefront-data");
 if (snapshotElement) {
+  startAnalytics();
   const snapshot = JSON.parse(snapshotElement.textContent!) as StorefrontSnapshot;
   hydrateRoot(document.getElementById("storefront-root")!, <PublicPage {...snapshot} />);
   if (snapshot.page.kind !== "returns") {

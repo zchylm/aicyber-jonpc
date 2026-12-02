@@ -18,6 +18,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      VITE_JONPC_GA4_ID: G-9Z6QKQWN3Y
 
     steps:
       - name: Checkout
