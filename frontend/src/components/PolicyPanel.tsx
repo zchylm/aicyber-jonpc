@@ -87,9 +87,10 @@ const policies: Record<PolicyId, Policy> = {
   },
 };
 
-function PolicyPanel() {
-  const [active, setActive] = useState<PolicyId>("terms");
+function PolicyPanel({ standalone = false }: { standalone?: boolean }) {
+  const [active, setActive] = useState<PolicyId>(standalone ? "returns" : "terms");
   const [isOpen, setIsOpen] = useState(false);
+  const visible = standalone || isOpen;
   const [hasMore, setHasMore] = useState(false);
   const contentRef = useRef<HTMLElement>(null);
   const { open, close } = useHistoryPanel("policies", isOpen, setIsOpen);
@@ -112,7 +113,7 @@ function PolicyPanel() {
   }, [close, isOpen]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!visible) return;
     const content = contentRef.current;
     if (!content) return;
     content.scrollTop = 0;
@@ -125,29 +126,34 @@ function PolicyPanel() {
       content.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
     };
-  }, [active, isOpen]);
+  }, [active, visible]);
 
-  if (!isOpen) return null;
+  if (!visible) return null;
   const policy = policies[active];
-  return <div className="policy-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && close()}>
-    <section className="policy-panel" role="dialog" aria-modal="true" aria-labelledby="policy-title">
-      <button className="policy-close" type="button" onClick={close} aria-label="Close policies">×</button>
+  const Panel = standalone ? "main" : "section";
+  const Title = standalone ? "h1" : "h2";
+  const SectionTitle = standalone ? "h2" : "h3";
+  return <div className="policy-backdrop" role={standalone ? undefined : "presentation"} onMouseDown={(event) => !standalone && event.target === event.currentTarget && close()}>
+    <Panel className="policy-panel" role={standalone ? undefined : "dialog"} aria-modal={standalone ? undefined : true} aria-labelledby="policy-title">
+      {standalone
+        ? <a className="policy-close" href="/" aria-label="Close policies">×</a>
+        : <button className="policy-close" type="button" onClick={close} aria-label="Close policies">×</button>}
       <aside className="policy-index" aria-label="Policies">
         <span>JON. PC / Information</span>
         {Object.entries(policies).map(([id, item]) => <button className={active === id ? "active" : ""} type="button" key={id} onClick={() => setActive(id as PolicyId)}>{item.label}</button>)}
       </aside>
       <article className="policy-content" ref={contentRef}>
         <span className="section-kicker">{policy.label}</span>
-        <h2 id="policy-title">{policy.title}</h2>
+        <Title id="policy-title">{policy.title}</Title>
         <p className="policy-intro">{policy.intro}</p>
         <div className="policy-sections">{policy.sections.map((section) => <section key={section.title}>
-          <h3>{section.title}</h3>
+          <SectionTitle>{section.title}</SectionTitle>
           {section.body.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
         </section>)}</div>
         <footer className="policy-contact"><span>End of {policy.label}</span><p>Questions? <a href="mailto:support@jonpc.com.au">support@jonpc.com.au</a></p></footer>
       </article>
       {hasMore && <button className="policy-scroll-cue" type="button" onClick={() => contentRef.current?.scrollBy({ top: Math.max(320, contentRef.current.clientHeight * .65), behavior: "smooth" })}>Continue reading <span aria-hidden="true">↓</span></button>}
-    </section>
+    </Panel>
   </div>;
 }
 

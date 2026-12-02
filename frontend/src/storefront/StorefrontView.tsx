@@ -4,9 +4,9 @@ import type { RewardPublicSummary } from "../api/rewards";
 import BrandLockup from "../components/BrandLockup";
 import CompanyFooter from "../components/CompanyFooter";
 import PcAdviceLink from "../components/PcAdviceLink";
+import PolicyPanel from "../components/PolicyPanel";
 import { openPolicy } from "../components/policyEvents";
 import { gamingMemoryIntro, productHref, productModelSku, productModels, productName, productPages, productStartingPrice, systemRam } from "../data/productPages";
-import { returnPolicy } from "../data/returnPolicy";
 import { navigationItems } from "../data/site";
 import { collections, pageMetadata, pageOptions, pageProduct, type StorefrontPage } from "./pages";
 
@@ -44,6 +44,7 @@ export default function StorefrontView({ page, systems, verified = false, error 
       window.removeEventListener("resize", update);
     };
   }, [productPrice]);
+  if (page.kind === "returns") return <div className="site-shell"><PolicyPanel standalone /></div>;
   return <div className="site-shell storefront-shell" id="top">
     <div className="hero-grid" aria-hidden="true" />
     <header className="site-nav">
@@ -133,18 +134,7 @@ export default function StorefrontView({ page, systems, verified = false, error 
             </article>;
           })}</section>
         <section className="storefront-next"><div><span className="section-kicker">Built around you</span><h2>{page.kind === "gaming" ? "Want to choose your own parts?" : "Need a larger AI platform?"}</h2></div><a className="button storefront-secondary" href={page.kind === "gaming" ? collections.custom.path : collections.ai.path}>{page.kind === "gaming" ? "Explore Custom PCs" : "Explore AI Solutions"} <span aria-hidden="true">↗</span></a></section>
-      </> : page.kind === "custom" || page.kind === "ai" ? <ServicePage kind={page.kind} /> : page.kind === "returns" ? (
-        <article className="storefront-policy">
-          <h1>{returnPolicy.label}</h1>
-          <p>{returnPolicy.intro} <a href="mailto:support@jonpc.com.au">Email JON.PC support</a>.</p>
-          {returnPolicy.sections.map(section => (
-            <section key={section.title}>
-              <h2>{section.title}</h2>
-              {section.body.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
-            </section>
-          ))}
-        </article>
-      ) : null}
+      </> : page.kind === "custom" || page.kind === "ai" ? <ServicePage kind={page.kind} /> : null}
     </main>
     <CompanyFooter />
     {system && showMobilePurchase && <aside className="storefront-mobile-purchase" aria-label="Quick purchase"><div><span>{ram ? `${ram}GB RAM · ` : ""}{saving > 0 ? "Founder price · incl. GST" : "incl. GST"}</span><strong>{money(productPrice)}</strong></div><button className="button button-primary" type="button" disabled={!canBuy} onClick={() => window.dispatchEvent(new CustomEvent("jonpc:buy-now", { detail: system }))}>Buy now <span aria-hidden="true">↗</span></button></aside>}

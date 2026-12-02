@@ -97,5 +97,7 @@ const snapshotElement = document.getElementById("storefront-data");
 if (snapshotElement) {
   const snapshot = JSON.parse(snapshotElement.textContent!) as StorefrontSnapshot;
   hydrateRoot(document.getElementById("storefront-root")!, <PublicPage {...snapshot} />);
-  createRoot(document.getElementById("storefront-runtime")!).render(<StorefrontCommerce />);
+  if (snapshot.page.kind !== "returns") {
+    createRoot(document.getElementById("storefront-runtime")!).render(<StorefrontCommerce />);
+  }
 }

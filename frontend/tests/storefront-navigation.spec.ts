@@ -19,7 +19,7 @@ async function home(page: Page) {
   await expect(page.locator('.first-batch-card')).toHaveCount(8);
 }
 
-test('footer opens the public returns policy with prerendered text', async ({ page }) => {
+test('public returns URL opens the existing policy interface with prerendered text', async ({ page }) => {
   const response = await page.request.get('/returns/');
   expect(response.status()).toBe(200);
   expect(await response.text()).toContain('Change-of-mind returns are separate');
@@ -27,8 +27,20 @@ test('footer opens the public returns policy with prerendered text', async ({ pa
   await home(page);
   await page.getByRole('link', { name: 'Returns & refunds' }).click();
   await expect(page).toHaveURL(/\/returns\/$/);
-  await expect(page.getByRole('heading', { name: 'Returns & Refunds' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Email JON.PC support' })).toHaveAttribute('href', 'mailto:support@jonpc.com.au');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Problems are handled under Australian law.');
+  const policies = page.getByRole('complementary', { name: 'Policies' });
+  await policies.getByRole('button', { name: 'Shipping & Pickup' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Melbourne delivery, clearly timed.');
+  await page.reload();
+  await expect(policies.getByRole('button', { name: 'Returns & Refunds' })).toHaveClass('active');
+  await page.getByRole('link', { name: 'Close policies' }).click();
+  await expect(page).toHaveURL(url => url.pathname === '/');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/returns/');
+  await expect(policies).toBeInViewport();
+  await policies.getByRole('button', { name: 'Shipping & Pickup' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Melbourne delivery, clearly timed.');
 });
 
 async function moduleInView(page: Page, target: string) {
