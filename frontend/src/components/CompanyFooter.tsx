@@ -18,7 +18,11 @@ function CompanyFooter() {
         <div className="company-footer-block company-footer-links">
           <span>Customer support</span>
           <button type="button" onClick={() => openPolicy("shipping")}>Shipping & pickup</button>
-          <a href={returnPolicy.path}>Returns & refunds</a>
+          <a href={returnPolicy.path} aria-haspopup="dialog" onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            openPolicy("returns");
+          }}>Returns & refunds</a>
           <button type="button" onClick={() => openPolicy("warranty")}>Warranty & repairs</button>
         </div>
         <div className="company-footer-block company-footer-links">

@@ -24,8 +24,7 @@ test('public returns URL opens the existing policy interface with prerendered te
   expect(response.status()).toBe(200);
   expect(await response.text()).toContain('Change-of-mind returns are separate');
 
-  await home(page);
-  await page.getByRole('link', { name: 'Returns & refunds' }).click();
+  await page.goto('/returns/');
   await expect(page).toHaveURL(/\/returns\/$/);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Problems are handled under Australian law.');
   const policies = page.getByRole('complementary', { name: 'Policies' });
@@ -41,6 +40,29 @@ test('public returns URL opens the existing policy interface with prerendered te
   await expect(policies).toBeInViewport();
   await policies.getByRole('button', { name: 'Shipping & Pickup' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Melbourne delivery, clearly timed.');
+});
+
+test('returns and shipping use the same in-page policy dialog from the storefront footers', async ({ page }) => {
+  for (const path of ['/', productPath]) {
+    await page.goto(path);
+    const footer = page.locator('.company-footer');
+    const returns = footer.getByRole('link', { name: 'Returns & refunds' });
+    await expect(returns).toHaveAttribute('href', '/returns/');
+
+    await footer.getByRole('button', { name: 'Shipping & pickup', exact: true }).click();
+    const policies = page.getByRole('dialog', { name: 'Melbourne delivery, clearly timed.' });
+    await expect(policies).toBeVisible();
+    await policies.getByRole('button', { name: 'Close policies' }).click();
+    await expect(policies).toBeHidden();
+
+    await returns.click();
+    const returnsPolicy = page.getByRole('dialog', { name: 'Problems are handled under Australian law.' });
+    await expect(returnsPolicy).toBeVisible();
+    await expect(page).toHaveURL(url => url.pathname === path);
+    await returnsPolicy.getByRole('button', { name: 'Close policies' }).click();
+    await expect(returnsPolicy).toBeHidden();
+    await expect(page).toHaveURL(url => url.pathname === path);
+  }
 });
 
 async function moduleInView(page: Page, target: string) {
