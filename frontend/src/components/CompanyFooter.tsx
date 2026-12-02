@@ -1,5 +1,6 @@
 import BrandLockup from "./BrandLockup";
 import { openPolicy } from "./policyEvents";
+import { returnPolicy } from "../data/returnPolicy";
 import "./SiteSupport.css";
 
 function CompanyFooter() {
@@ -17,7 +18,7 @@ function CompanyFooter() {
         <div className="company-footer-block company-footer-links">
           <span>Customer support</span>
           <button type="button" onClick={() => openPolicy("shipping")}>Shipping & pickup</button>
-          <button type="button" onClick={() => openPolicy("returns")}>Returns & refunds</button>
+          <a href={returnPolicy.path}>Returns & refunds</a>
           <button type="button" onClick={() => openPolicy("warranty")}>Warranty & repairs</button>
         </div>
         <div className="company-footer-block company-footer-links">

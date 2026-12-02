@@ -14,6 +14,7 @@ export function publicPages(systems: PreviewSystem[]): StorefrontPage[] {
   return [
     ...Array.from(models.keys(), sku => ({ kind: "product" as const, sku })),
     ...Object.keys(collections).map(kind => ({ kind } as StorefrontPage)),
+    { kind: "returns" },
   ];
 }
 

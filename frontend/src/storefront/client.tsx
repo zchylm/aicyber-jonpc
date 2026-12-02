@@ -51,6 +51,7 @@ export function PublicPage({ page, systems: initialSystems }: StorefrontSnapshot
   }, [page, systems]);
 
   useEffect(() => {
+    if (page.kind === "returns") return;
     const update = () => { void refresh(); };
     update();
     const interval = window.setInterval(update, 60_000);
@@ -64,7 +65,7 @@ export function PublicPage({ page, systems: initialSystems }: StorefrontSnapshot
       window.removeEventListener("jonpc:payment-completed", update);
       window.removeEventListener("jonpc:system-stock-changed", update);
     };
-  }, [refresh]);
+  }, [page.kind, refresh]);
 
   return <StorefrontView page={page} systems={systems} verified={verified} error={error} founderSummary={founderSummary} onRetry={() => { void refresh(); }} />;
 }

@@ -1,8 +1,9 @@
 import type { PreviewSystem } from "../api/systems";
 import { defaultProductOption, productHref, productModelSku, productModels, productName, productPages } from "../data/productPages";
+import { returnPolicy } from "../data/returnPolicy";
 
 export const siteOrigin = "https://jonpc.com.au";
-export type StorefrontPage = { kind: "product"; sku: string } | { kind: "gaming" | "mini" | "custom" | "ai" };
+export type StorefrontPage = { kind: "product"; sku: string } | { kind: "gaming" | "mini" | "custom" | "ai" | "returns" };
 export type StorefrontSnapshot = { page: StorefrontPage; systems: PreviewSystem[] };
 
 export const collections = {
@@ -21,6 +22,15 @@ export function pageProduct(page: StorefrontPage, systems: PreviewSystem[]) {
 }
 
 export function pageMetadata(page: StorefrontPage, systems: PreviewSystem[]) {
+  if (page.kind === "returns") {
+    return {
+      path: returnPolicy.path,
+      title: `${returnPolicy.label} | JON.PC`,
+      description: "Read the JON.PC returns and refunds policy for faulty products, return shipping costs and change-of-mind returns.",
+      image: "/social/jonpc-share.jpg",
+      label: returnPolicy.label,
+    };
+  }
   if (page.kind !== "product") {
     const collection = collections[page.kind];
     return { path: collection.path, title: `${collection.label} Melbourne | JON.PC`, description: collection.description, image: "/social/jonpc-share.jpg", label: collection.label };

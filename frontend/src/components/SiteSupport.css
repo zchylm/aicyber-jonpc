@@ -48,8 +48,8 @@
 .company-footer-block strong, .company-footer-block a, .company-footer-block button { font-family: 'DM Mono', monospace; font-size: 14px; font-weight: 400; letter-spacing: .02em; line-height: 1.55; }
 .company-footer-block small { color: var(--muted); font-family: 'DM Mono', monospace; font-size: 12px; line-height: 1.65; }
 .company-footer-block a:hover, .company-footer-block a:focus-visible { color: var(--cyan); }
-.company-footer-links button { width: fit-content; padding: 0 0 3px; color: #edf3f0; background: transparent; border: 0; border-bottom: 1px solid transparent; text-align: left; cursor: pointer; transition: color 160ms ease, border-color 160ms ease; }
-.company-footer-links button:hover, .company-footer-links button:focus-visible { color: var(--cyan); border-color: rgba(143, 232, 226, .55); }
+.company-footer-links :is(button, a) { width: fit-content; padding: 0 0 3px; color: #edf3f0; background: transparent; border: 0; border-bottom: 1px solid transparent; text-align: left; cursor: pointer; transition: color 160ms ease, border-color 160ms ease; }
+.company-footer-links :is(button, a):is(:hover, :focus-visible) { color: var(--cyan); border-color: rgba(143, 232, 226, .55); }
 .company-footer-base { display: flex; justify-content: space-between; gap: 24px; padding-top: 26px; color: var(--muted); border-top: 1px solid var(--line); font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .065em; text-transform: uppercase; }
 .company-footer-base a { color: var(--muted); }
 .company-footer-base a:hover, .company-footer-base a:focus-visible { color: var(--lime); }

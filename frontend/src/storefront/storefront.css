@@ -3,6 +3,12 @@
 .storefront-breadcrumbs { display: flex; flex-wrap: wrap; gap: 12px; padding: 30px 0; color: #cce2dd; font: 12px "DM Mono", monospace; }
 .storefront-breadcrumbs a { color: #8fe8e2; }
 .storefront-breadcrumbs a:hover, .storefront-card-link:hover { color: #c3ef80; }
+.storefront-policy { max-width: 760px; padding: 16px 0 76px; }
+.storefront-policy h1 { margin: 0 0 24px; font-size: clamp(36px, 5vw, 64px); font-weight: 500; letter-spacing: -.045em; line-height: 1.1; }
+.storefront-policy h2 { margin: 0 0 12px; font-size: 24px; font-weight: 500; }
+.storefront-policy p { color: #d3e7e3; line-height: 1.75; }
+.storefront-policy section { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--line); }
+.storefront-policy a { color: #8fe8e2; text-decoration: underline; text-underline-offset: .2em; }
 .storefront-product { display: grid; grid-template-columns: 1.12fr 1fr; gap: clamp(30px, 5vw, 76px); padding: 16px 0 76px; align-items: start; }
 .storefront-product-image { overflow: hidden; border: 1px solid rgba(208,225,220,.18); background: #e4e8ed; }
 .storefront-product-image img { display: block; width: 100%; height: auto; aspect-ratio: 1 / 1.05; object-fit: contain; }

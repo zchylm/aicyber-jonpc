@@ -10,7 +10,7 @@ export function storefrontDevPages() {
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {
         const path = new URL(request.url, 'http://localhost').pathname;
-        if (!/^\/(?:products\/[^/]+|gaming-pcs|mini-pcs|custom-pcs|ai-solutions)\/?$/.test(path)) return next();
+        if (!/^\/(?:products\/[^/]+|gaming-pcs|mini-pcs|custom-pcs|ai-solutions|returns)\/?$/.test(path)) return next();
         try {
           const api = server.config.env.VITE_API_BASE_URL || 'http://localhost:8081';
           const catalogue = await fetch(`${api.replace(/\/$/, '')}/api/systems/preview`, { signal: AbortSignal.timeout(10_000) });

@@ -19,6 +19,18 @@ async function home(page: Page) {
   await expect(page.locator('.first-batch-card')).toHaveCount(8);
 }
 
+test('footer opens the public returns policy with prerendered text', async ({ page }) => {
+  const response = await page.request.get('/returns/');
+  expect(response.status()).toBe(200);
+  expect(await response.text()).toContain('Change-of-mind returns are separate');
+
+  await home(page);
+  await page.getByRole('link', { name: 'Returns & refunds' }).click();
+  await expect(page).toHaveURL(/\/returns\/$/);
+  await expect(page.getByRole('heading', { name: 'Returns & Refunds' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Email JON.PC support' })).toHaveAttribute('href', 'mailto:support@jonpc.com.au');
+});
+
 async function moduleInView(page: Page, target: string) {
   await expect(page).toHaveURL(new RegExp(`${target}$`));
   await expect.poll(async () => {
