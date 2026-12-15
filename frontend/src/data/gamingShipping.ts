@@ -1,0 +1,23 @@
+// check:seo compares these with the delivery postcodes accepted at checkout.
+const melbourneMetro = [
+  "3000 3002 3003 3004 3006 3008 3010 3011 3012 3013 3015 3016 3018 3019 3020 3021 3022 3023 3025 3026",
+  "3027 3028 3029 3030 3031 3032 3033 3034 3036 3037 3038 3039 3040 3041 3042 3043 3044 3045 3046 3047",
+  "3048 3049 3050 3051 3052 3053 3054 3055 3056 3057 3058 3059 3060 3061 3062 3065 3066 3067 3068 3070",
+  "3071 3072 3073 3074 3075 3076 3078 3079 3081 3082 3083 3084 3085 3086 3087 3088 3090 3093 3094 3095",
+  "3101 3102 3103 3104 3105 3106 3107 3108 3109 3111 3121 3122 3123 3124 3125 3126 3127 3128 3129 3130",
+  "3131 3132 3133 3134 3135 3136 3137 3138 3141 3142 3143 3144 3145 3146 3147 3148 3149 3150 3151 3152",
+  "3153 3154 3155 3156 3161 3162 3163 3164 3165 3166 3167 3168 3169 3170 3171 3172 3173 3174 3175 3177",
+  "3178 3179 3180 3181 3182 3183 3184 3185 3186 3187 3188 3189 3190 3191 3192 3193 3194 3195 3196 3197",
+  "3198 3199 3200 3201 3202 3204 3205 3206 3207 3752 3802 3803 3805 3975 3976",
+].join(" ").split(" ");
+
+export const gamingShipping = {
+  "@type": "OfferShippingDetails",
+  shippingDestination: { "@type": "DefinedRegion", addressCountry: "AU", postalCode: melbourneMetro },
+  shippingRate: { "@type": "MonetaryAmount", currency: "AUD", value: 25 },
+  deliveryTime: {
+    "@type": "ShippingDeliveryTime",
+    handlingTime: { "@type": "QuantitativeValue", minValue: 7, maxValue: 14, unitCode: "DAY" },
+    transitTime: { "@type": "QuantitativeValue", minValue: 2, maxValue: 4, unitCode: "DAY" },
+  },
+};

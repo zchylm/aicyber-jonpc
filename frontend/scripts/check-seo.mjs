@@ -53,6 +53,11 @@ assert.equal(business.address.addressLocality, 'West Melbourne');
 assert.equal(business.address.postalCode, '3003');
 assert.equal(business.email, 'support@jonpc.com.au');
 assert.equal(website.publisher['@id'], business['@id']);
+for (const entity of [business, website]) {
+  assert.equal(entity.name, 'JON.PC');
+  assert.deepEqual(entity.alternateName, ['JON PC', 'JONPC']);
+}
+assert.equal(business.hasMerchantReturnPolicy.merchantReturnLink, home + 'returns/');
 publicAsset(business.logo);
 assert.equal(business.image, meta('og:image'));
 
@@ -74,6 +79,8 @@ const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1]
 assert.deepEqual(urls, [home, ...pages.map(page => new URL(page.path, home).href)]);
 assert.equal(new Set(urls).size, urls.length, 'Sitemap URLs must be unique');
 const titles = new Set([title]);
+const deliveryController = readFileSync('../backend/src/main/java/com/aicyber/backend/order/controller/DeliveryDetailsController.java', 'utf8');
+const postcodes = deliveryController.match(/MELBOURNE_METRO_POSTCODES = Set\.of\(([^)]+)\)/)[1].match(/\d{4}/g);
 for (const page of pages) {
   const document = readFileSync(join(dist, page.path, 'index.html'), 'utf8');
   const url = new URL(page.path, home).href;
@@ -88,12 +95,40 @@ for (const page of pages) {
   assert(graph.some(item => item['@type'] === 'BreadcrumbList'));
   const snapshot = JSON.parse(document.match(/<script id="storefront-data"[^>]*>([\s\S]*?)<\/script>/)[1]);
   const visible = document.split('<script id="storefront-data"')[0];
+  if (page.page.kind === 'gaming') {
+    assert.match(pageTitle, /Prebuilt Gaming PCs.*Melbourne/);
+    const gaming = pages.filter(entry => /^\/products\/(strike|storm)/.test(entry.path));
+    assert.equal(gaming.length, 4);
+    for (const entry of gaming) {
+      assert(visible.includes(`href="${entry.path}"`));
+    }
+  }
   for (const [, src] of visible.matchAll(/<img[^>]+src="([^"]+)"/g)) publicAsset(new URL(src, home).href);
   for (const [, asset] of document.matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+)"/g)) publicAsset(new URL(asset, home).href);
   if (page.page.kind === 'product') {
     const product = graph.find(item => item['@type'] === 'Product');
     assert([page.page.sku, `${page.page.sku}-32GB`].includes(product.sku), 'Structured product must belong to the page model');
     const system = snapshot.systems.find(system => system.sku === product.sku);
+    if (system.productRange === 'Strike/Storm') {
+      const gpu = system.specifications.GPU.match(/RTX \d+(?: Ti)?/)[0];
+      const ram = system.specifications.Memory.split(' ')[0];
+      assert(pageTitle.includes(gpu + ' Gaming PC'));
+      assert(product.name.includes(gpu + ' Gaming PC') && product.name.includes(ram + ' RAM'));
+      assert(product.name.startsWith('JON.PC ') && product.name.length <= 70);
+      assert(product.description.includes(system.specifications.CPU.split(' (')[0]));
+      assert(visible.split('<body>')[1].includes(product.description));
+      const shipping = product.offers.shippingDetails;
+      assert.equal(shipping.shippingDestination.addressCountry, 'AU');
+      assert.deepEqual(shipping.shippingDestination.postalCode, postcodes);
+      assert.equal(shipping.shippingRate.value, 25);
+      assert.equal(shipping.shippingRate.currency, 'AUD');
+      const { handlingTime, transitTime } = shipping.deliveryTime;
+      assert.deepEqual([handlingTime.minValue, handlingTime.maxValue, transitTime.minValue, transitTime.maxValue], [7, 14, 2, 4]);
+    } else {
+      assert.equal(product.name, system.name);
+      if (system.description) assert.equal(product.description, system.description);
+      assert(!product.offers.shippingDetails);
+    }
     assert.equal(product.offers.url, url);
     assert.equal(product.offers.priceCurrency, 'AUD');
     assert.equal(product.offers.price, (system.priceCents / 100).toFixed(2));

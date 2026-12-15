@@ -9,7 +9,7 @@ import { openPolicy } from "../components/policyEvents";
 import { recordCommerceEvent } from "../analytics";
 import { gamingMemoryIntro, productHref, productModelSku, productModels, productName, productPages, productStartingPrice, systemRam } from "../data/productPages";
 import { navigationItems } from "../data/site";
-import { collections, pageMetadata, pageOptions, pageProduct, type StorefrontPage } from "./pages";
+import { collections, gamingDescription, gamingGraphics, gamingName, pageMetadata, pageOptions, pageProduct, type StorefrontPage } from "./pages";
 
 const money = (cents: number) => new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(cents / 100);
 
@@ -65,7 +65,7 @@ export default function StorefrontView({ page, systems, verified = false, error 
       <nav className="storefront-breadcrumbs" aria-label="Breadcrumb"><a href="/">Home</a><span aria-hidden="true">/</span>{collection && <><a href={collection.path}>{collection.label}</a><span aria-hidden="true">/</span></>}<span aria-current="page">{meta.label}</span></nav>
       {system ? <>
         <section className={`storefront-product${ram ? " storefront-gaming-product" : ""}`} aria-labelledby="product-title">
-          <div className={`storefront-product-image ${isMini ? "storefront-product-image-mini" : ""}`}><img src={productPages[productModelSku(system.sku)].image} alt={meta.label} width="1000" height="750" fetchPriority="high" /></div>
+          <div className={`storefront-product-image ${isMini ? "storefront-product-image-mini" : ""}`}><img src={productPages[productModelSku(system.sku)].image} alt={ram ? gamingName(system) : meta.label} width="1000" height="750" fetchPriority="high" /></div>
           <div className="storefront-product-copy">
             <h1 id="product-title">{meta.label}<span>.</span></h1>
             <p className="storefront-product-purpose">{system.recommendedFor}</p>
@@ -110,7 +110,10 @@ export default function StorefrontView({ page, systems, verified = false, error 
           </div>
         </section>
         <section className="storefront-specifications" aria-labelledby="specifications-title">
-          <div><h2 id="specifications-title">Specifications</h2></div>
+          <div>
+            <h2 id="specifications-title">Specifications</h2>
+            {ram && <p className="storefront-product-purpose">{gamingDescription(system)}</p>}
+          </div>
           <dl>
             {Object.entries(system.specifications).map(([key, value]) => <div key={key}><dt>{key === "Memory" && ram ? "System RAM" : key}</dt><dd>{value}</dd></div>)}
             <div><dt>SKU</dt><dd>{system.sku}</dd></div>
@@ -120,7 +123,7 @@ export default function StorefrontView({ page, systems, verified = false, error 
       </> : page.kind === "gaming" || page.kind === "mini" ? <>
         <section className="storefront-collection-heading">
           <div><span className="section-kicker">{collections[page.kind].eyebrow}</span><h1>{page.kind === "gaming" ? <>Gaming PCs.<br /><em>Find your level.</em></> : <>Mini PCs.<br /><em>More possibilities.</em></>}</h1><p>{page.kind === "gaming"
-            ? systems.some(item => systemRam(item.sku) === 32) ? gamingMemoryIntro : "Compare graphics, specifications and prices across our gaming PCs."
+            ? <>Explore prebuilt gaming PCs from West Melbourne, Australia. {systems.some(item => systemRam(item.sku) === 32) ? gamingMemoryIntro : "Compare graphics, specifications and prices."}</>
             : "Compact systems for everyday work and local AI. Compare compute, memory and storage to find the right Edge for your desk."}</p></div>
           <PcAdviceLink category={page.kind} />
         </section>
@@ -131,10 +134,11 @@ export default function StorefrontView({ page, systems, verified = false, error 
             const name = productName(variants[0].name);
             const href = productHref(sku);
             return <article className="storefront-card" key={sku}>
-              <a className="storefront-card-image" href={href}><img src={productPages[sku]?.image} alt={name} width="1000" height="750" /></a>
+              <a className="storefront-card-image" href={href}><img src={productPages[sku]?.image} alt={page.kind === "gaming" ? gamingName(variants[0]) : name} width="1000" height="750" /></a>
               <div className="storefront-card-copy">
                 <span>{starting.available ? "In stock" : "Currently unavailable"}</span>
-                <h2><a href={href}>{name}</a></h2><p>{variants[0].recommendedFor}</p>
+                <h2><a href={href}>{name}</a></h2>
+                <p>{page.kind === "gaming" && <>{gamingGraphics(variants[0]).replace(/^NVIDIA GeForce /, "")}<br /></>}{variants[0].recommendedFor}</p>
                 <strong>{starting.from && "From "}{money(starting.priceCents)} <small>AUD · incl. GST</small></strong>
                 <a className="storefront-card-link" href={href}>{page.kind === "gaming" ? "Choose configuration" : "View details"} <span aria-hidden="true">↗</span></a>
               </div>
@@ -151,7 +155,7 @@ export default function StorefrontView({ page, systems, verified = false, error 
 function ServicePage({ kind }: { kind: "custom" | "ai" }) {
   const custom = kind === "custom";
   return <>
-    <section className={`storefront-service-hero storefront-service-${kind}`}><div><span className="section-kicker">{collections[kind].eyebrow}</span><h1>{custom ? <>Custom PCs.<br /><em>Built for you.</em></> : <>AI solutions.<br /><em>Built to scale.</em></>}</h1><p>{custom ? "Choose the parts, look and performance that fit your life. We review your configuration and availability before sending your final quote." : "From a focused local-AI workstation to a multi-node deployment. Tell us what your work needs, and we will review the hardware and integration scope with you."}</p><a className="button button-primary" href={custom ? "/#build" : "/#ai-infrastructure"}>{custom ? "Configure your PC" : "Plan your AI system"} <span aria-hidden="true">↗</span></a><span className="storefront-quote-note">Quote after review</span></div></section>
+    <section className={`storefront-service-hero storefront-service-${kind}`}><div><span className="section-kicker">{collections[kind].eyebrow}</span><h1>{custom ? <>Custom PCs.<br /><em>Built for you.</em></> : <>AI solutions.<br /><em>Built to scale.</em></>}</h1><p>{custom ? "Choose the parts and look of your custom gaming PC or workstation. We review your configuration and availability before sending your final quote." : "From a focused local-AI workstation to a multi-node deployment. Tell us what your work needs, and we will review the hardware and integration scope with you."}</p><a className="button button-primary" href={custom ? "/#build" : "/#ai-infrastructure"}>{custom ? "Configure your PC" : "Plan your AI system"} <span aria-hidden="true">↗</span></a><span className="storefront-quote-note">Quote after review</span></div></section>
     <section className="storefront-process" aria-label="How it works">{(custom ? [
       ["Choose your direction", "Start with your workload and budget, then choose compatible components and your preferred case style."],
       ["Reviewed by our team", "We check the configuration, component availability and final price before you commit."],

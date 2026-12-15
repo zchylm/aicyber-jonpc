@@ -28,7 +28,7 @@ function FirstBatchCatalog({ systems }: { systems: PreviewSystem[] }) {
   return <section className="systems-section first-batch-section" id="systems" aria-labelledby="systems-title">
     <div className="systems-heading"><div><span className="section-kicker">JON.PC / Shop our PCs</span><h2 id="systems-title">Find your<br /><em>next PC.</em></h2></div><p>Gaming desktops and compact AI PCs.<br />Choose the system that fits your world.</p></div>
     <div className="first-batch-toolbar catalog-category-heading" id="gaming-pcs">
-      <div><span>01 / Strike &amp; Storm series</span><h3>Gaming PCs<span aria-hidden="true">.</span></h3><p>{hasRamOptions ? gamingMemoryIntro : "Built for play. Choose your level."}</p></div>
+      <div><span>01 / Strike &amp; Storm series</span><h3><a href="/gaming-pcs/">Gaming PCs<span aria-hidden="true">.</span></a></h3><p>{hasRamOptions ? gamingMemoryIntro : "Built for play. Choose your level."}</p></div>
       <div className="first-batch-tools">
         <PcAdviceLink />
         <button type="button" onClick={() => { openComparePanel(); setAllSpecs(false); }} aria-haspopup="dialog">Compare gaming PCs <span aria-hidden="true">↗</span></button>
@@ -38,7 +38,7 @@ function FirstBatchCatalog({ systems }: { systems: PreviewSystem[] }) {
       const name = productName(defaultOption.name);
       const href = productHref(sku);
       return <article className="first-batch-card" key={sku}>
-        <a className="first-batch-visual first-batch-gaming-visual" href={href} aria-label={`View ${name} product page`}><img src={productPages[sku].image} alt={`${name} illustrative PC preview`} loading="lazy" width={1000} height={750} /></a>
+        <a className="first-batch-visual first-batch-gaming-visual" href={href} aria-label={`View ${name} product page`}><img src={productPages[sku].image} alt={`${name} illustrative gaming PC preview`} loading="lazy" width={1000} height={750} /></a>
         <div className="first-batch-card-body">
           <div className="first-batch-card-top"><span>{starting.available ? "In stock" : "Unavailable"}</span></div>
           <h3><a href={href}>{name}</a></h3>
