@@ -25,25 +25,9 @@ public class ResendWebhookService {
             String type = event.path("type").asText();
             String providerMessageId = event.path("data").path("email_id").asText();
             if (type.isBlank()) throw new IllegalArgumentException("Resend event type is missing");
-            if (!repository.recordWebhookEvent(eventId, type, providerMessageId.isBlank() ? null : providerMessageId)) return;
-            String status = status(type);
-            if (status != null && !providerMessageId.isBlank()) repository.applyProviderEvent(providerMessageId, status);
+            repository.recordWebhookEvent(eventId, type, providerMessageId.isBlank() ? null : providerMessageId);
         } catch (IOException exception) {
             throw new IllegalArgumentException("Resend webhook payload is invalid", exception);
         }
     }
-
-    private String status(String type) {
-        return switch (type) {
-            case "email.sent" -> "ACCEPTED";
-            case "email.delivered" -> "DELIVERED";
-            case "email.delivery_delayed" -> "DELAYED";
-            case "email.failed" -> "FAILED";
-            case "email.bounced" -> "BOUNCED";
-            case "email.complained" -> "COMPLAINED";
-            case "email.suppressed" -> "SUPPRESSED";
-            default -> null;
-        };
-    }
 }
-

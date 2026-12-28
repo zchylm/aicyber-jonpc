@@ -93,7 +93,7 @@ JON_PC_DB_PASSWORD=$(openssl rand -hex 24)
 printf '%s\n' "$JON_PC_DB_PASSWORD" > password
 initdb -D "$work/pg" -U verify -A scram-sha-256 --auth-local=trust --pwfile="$work/password" -E UTF8 --no-locale
 pg_ctl -D "$work/pg" -l "$work/pg.log" -o "-h 127.0.0.1 -k $work -p $port" -w start
-# Rehearse the real V41 -> V43 SQL on a separate, disposable fixture database.
+# Rehearse the real V41 -> V44 SQL on a separate, disposable fixture database.
 createdb -U verify -h "$work" -p "$port" jonpc_preflight
 fixture_db() {
   psql -X -q -v ON_ERROR_STOP=1 -U verify -h "$work" -p "$port" -d jonpc_preflight "$@"
@@ -114,6 +114,7 @@ fixture_db -f "$checks/fixtures/migration-control.sql"
 fixture_db -f "$checks/scripts/preflight.sql"
 fixture_db -1 -f "$migrations/V42__protect_active_checkouts.sql"
 fixture_db -1 -f "$migrations/V43__invoice_line_unit_rounding.sql"
+fixture_db -1 -f "$migrations/V44__index_email_events_by_message.sql"
 test "$(fixture_db -Atc "SELECT count(*) FROM system_sale_reservations WHERE expires_at = 'infinity'")" = 1
 # The old constraint rejects an odd line net distributed over two units.
 fixture_db -c "UPDATE sales_invoice_lines SET quantity=2, unit_price_ex_gst_cents=87 WHERE description_snapshot='test'"
@@ -123,7 +124,7 @@ if fixture_db -c "UPDATE sales_invoice_lines SET unit_price_ex_gst_cents=88 WHER
   exit 1
 fi
 grep -Fq 'sales_invoice_lines_amounts_check' result
-echo "V41 to V43 preflight checks passed"
+echo "V41 to V44 preflight checks passed"
 createdb -U verify -h "$work" -p "$port" jonpc_verify
 JON_PC_DB_URL="jdbc:postgresql://127.0.0.1:$port/jonpc_verify"
 run_tests AdminSecurityIntegrationTest,AdminInventoryIntegrationTest,AdminInvoiceIntegrationTest,CustomBuildReviewIntegrationTest,AuthControllerIntegrationTest,StorefrontAccountIntegrationTest,EmailVerificationServiceIntegrationTest,EmailVerificationDisabledIntegrationTest,PasswordResetServiceIntegrationTest,InvoiceSecurityIntegrationTest,EmailProviderSelectionIntegrationTest,EmailOutboxIntegrationTest,BankTransferWorkflowIntegrationTest,StripePaymentWorkflowServiceIntegrationTest,MockPaymentWorkflowServiceIntegrationTest,OrderCancellationIntegrationTest,DeliveryDetailsValidationIntegrationTest,CartCheckoutIntegrationTest,SystemSaleAllocationIntegrationTest test

@@ -77,6 +77,8 @@ still requires the staging and release checks below. A blocked check stays open.
   outbox key per attempt. Retry a transient failure, replay the worker and check
   the matching attempt only. Check that manual resend creates a separate attempt.
   Provider acceptance and inbox delivery are separate observations.
+  Replay a bounce before the send response and after it. A delayed or duplicate
+  notification must not hide the failure or change a different attempt.
 - In staging, use a controlled mailbox for delivery, failure and bounce checks.
   Never send customer messages from this test suite.
 
@@ -99,13 +101,13 @@ still requires the staging and release checks below. A blocked check stays open.
   expired transfers release their holds. Inspect unresolved PROCESSING payments
   daily until resolved. Never release a reported payment on a timer alone.
 
-## Before deploying V42 and V43
+## Before deploying V42 through V44
 
 Run `psql -X -v ON_ERROR_STOP=1 -f skills/jonpc-verification/scripts/preflight.sql`
 against an authorised V41 restore using read-only credentials. The transaction
 checks overlapping attempts, processing amounts and currencies, holds, invoice
 rounding and totals. Review discrepancies with provider records before migration.
-Never use the synthetic control fixture to repair orders. Rehearse both migrations
+Never use the synthetic control fixture to repair orders. Rehearse all three migrations
 on a disposable restore, verify the retained backup and recheck concurrent changes
 before cutover. A clean empty test database cannot prove production data quality.
 
