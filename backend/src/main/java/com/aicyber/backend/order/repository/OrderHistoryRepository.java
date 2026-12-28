@@ -20,10 +20,12 @@ import java.util.UUID;
 public class OrderHistoryRepository {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
+    private final OrderReservationRepository reservations;
 
-    public OrderHistoryRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
+    public OrderHistoryRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper, OrderReservationRepository reservations) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+        this.reservations = reservations;
     }
 
     public List<OrderHistoryResponse> findAllByUserId(UUID userId) {
@@ -61,7 +63,8 @@ public class OrderHistoryRepository {
                 order.configuration(), order.salesOrderId(), order.orderReference(), order.orderStatus(),
                 order.paymentReference(), order.paymentStatus(), order.invoiceId(), order.invoiceNumber(),
                 order.invoiceIssuedAt(), order.quoteId(), order.quoteStatus(), order.quoteTotalCents(),
-                order.quoteValidUntil(), order.quoteNote(), order.fulfilment(), order.reward(), items(order.id())
+                order.quoteValidUntil(), order.quoteNote(), order.fulfilment(), order.reward(), items(order.id()),
+                order.salesOrderId() == null ? null : reservations.find(order.salesOrderId())
         )).toList();
     }
 
@@ -90,7 +93,8 @@ public class OrderHistoryRepository {
                     resultSet.getString("quote_note"),
                     mapFulfilment(resultSet),
                     mapReward(resultSet),
-                    List.of()
+                    List.of(),
+                    null
             );
         } catch (JsonProcessingException exception) {
             throw new SQLException("Order configuration is invalid", exception);

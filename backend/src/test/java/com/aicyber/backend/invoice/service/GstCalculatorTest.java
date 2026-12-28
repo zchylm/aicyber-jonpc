@@ -30,4 +30,22 @@ class GstCalculatorTest {
         assertThrows(IllegalArgumentException.class, () -> calculator.fromGstInclusiveTotal(0));
         assertThrows(IllegalArgumentException.class, () -> calculator.fromGstInclusiveTotal(-1));
     }
+
+    @Test
+    void reconcilesInvoiceGstForDeliveryAndSignedDiscount() {
+        var rows = java.util.List.of(459800L, 269900L, 2500L, -36485L);
+        long[] tax = calculator.allocateGst(rows, 63247);
+        assertEquals(63247, java.util.Arrays.stream(tax).sum());
+        for (int i = 0; i < tax.length; i++) {
+            org.junit.jupiter.api.Assertions.assertTrue(Math.abs(tax[i] * 11 - rows.get(i)) < 11);
+        }
+    }
+
+    @Test
+    void allocatesTiesInLineOrderAndIncludesNegativeRemainders() {
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new long[]{1, 0},
+                calculator.allocateGst(java.util.List.of(6L, 6L), 1));
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new long[]{1, 0},
+                calculator.allocateGst(java.util.List.of(11L, -1L), 1));
+    }
 }

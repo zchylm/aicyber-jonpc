@@ -30,6 +30,12 @@ public class SuccessfulPaymentSettlementService {
     }
 
     public SettlementResult settle(Payment succeededPayment) {
+        // Payment holds the provider amount and the current, locked order breakdown.
+        long orderTotal = succeededPayment.productSubtotalCents() + succeededPayment.shippingFeeCents()
+                - succeededPayment.discountCents();
+        if (orderTotal != succeededPayment.amountCents()) {
+            throw new IllegalStateException("Received amount differs from the order total. Reconcile before fulfilment.");
+        }
         salesOrderService.markPaid(succeededPayment.orderId());
         fulfilmentService.begin(succeededPayment.orderId());
         founderDiscounts.apply(succeededPayment.orderId());

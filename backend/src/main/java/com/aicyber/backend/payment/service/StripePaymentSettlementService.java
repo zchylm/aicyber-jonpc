@@ -38,14 +38,17 @@ public class StripePaymentSettlementService {
     public PaymentSettlement succeed(UUID paymentId, String paymentIntentId) {
         Payment payment = stripePayment(paymentId);
         if ("SUCCEEDED".equals(payment.status())) {
+            if (paymentIntentId == null || !paymentIntentId.equals(payment.providerPaymentId())) {
+                throw new IllegalStateException("Conflicting Stripe receipt. Reconcile before fulfilment.");
+            }
             SalesInvoice invoice = invoices.issueForSuccessfulPayment(payment.orderId(), payment.id());
             return new PaymentSettlement(payment, false, invoice.id());
         }
         if (!"PENDING_PAYMENT".equals(payment.orderStatus())) {
-            Payment succeeded = payments.findSuccessfulByOrder(payment.orderId())
-                    .orElseThrow(() -> new IllegalStateException("Sales order is no longer awaiting payment"));
-            SalesInvoice invoice = invoices.issueForSuccessfulPayment(succeeded.orderId(), succeeded.id());
-            return new PaymentSettlement(succeeded, false, invoice.id());
+            throw new IllegalStateException("Unexpected Stripe payment on a closed order. Reconcile the receipt before fulfilment.");
+        }
+        if (payments.hasOtherActiveAttempt(payment.orderId(), payment.id())) {
+            throw new IllegalStateException("Late Stripe receipt conflicts with a newer checkout. Reconcile both payments.");
         }
         if (!("CREATED".equals(payment.status()) || "PROCESSING".equals(payment.status())
                 || "CANCELLED".equals(payment.status()) || "FAILED".equals(payment.status()))) {
@@ -55,6 +58,9 @@ public class StripePaymentSettlementService {
             throw new IllegalArgumentException("Stripe payment intent is missing");
         }
         if ("CANCELLED".equals(payment.status()) || "FAILED".equals(payment.status())) {
+            if ("Closed by customer".equals(payment.failureReason()) || payments.hasNewerAttempt(payment.orderId(), payment.id())) {
+                throw new IllegalStateException("A superseded Stripe receipt requires manual reconciliation");
+            }
             founderDiscounts.reserve(payment.orderId(), payment.userId(), java.time.OffsetDateTime.now().plusMinutes(1));
         }
         payments.lockRewardSettlementSequence();
@@ -88,6 +94,7 @@ public class StripePaymentSettlementService {
         if ("CANCELLED".equals(payment.status()) || "FAILED".equals(payment.status()) || "SUCCEEDED".equals(payment.status())) {
             return payment;
         }
+        if ("PROCESSING".equals(payment.status())) return payment;
         Payment cancelled = payments.markStripeCancelled(payment.id());
         releaseIfUnreservedElsewhere(cancelled);
         return cancelled;

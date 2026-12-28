@@ -5,6 +5,7 @@ import com.aicyber.backend.email.model.EmailDraft;
 import com.aicyber.backend.email.model.QueuedEmail;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -72,6 +73,7 @@ public class EmailOutboxRepository {
                 """, rs -> rs.next() ? Optional.of(map(rs)) : Optional.empty(), id);
     }
 
+    @Transactional
     public void markAccepted(UUID id, String providerMessageId) {
         jdbc.update("""
                 UPDATE transactional_email_outbox
@@ -81,6 +83,7 @@ public class EmailOutboxRepository {
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """, providerMessageId, id);
+        syncInvoiceAttempt(id);
     }
 
     public void markRetryPending(UUID id, String error, OffsetDateTime nextAttemptAt) {
@@ -91,6 +94,7 @@ public class EmailOutboxRepository {
                 """, error, nextAttemptAt, id);
     }
 
+    @Transactional
     public void markTerminalFailure(UUID id, String error) {
         jdbc.update("""
                 UPDATE transactional_email_outbox
@@ -100,6 +104,22 @@ public class EmailOutboxRepository {
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """, error, id);
+        syncInvoiceAttempt(id);
+    }
+
+    // A scheduled retry bypasses InvoiceDeliveryService. Match the exact attempt, including resends.
+    private void syncInvoiceAttempt(UUID id) {
+        jdbc.update("""
+                UPDATE invoice_delivery_attempts a
+                SET status = CASE WHEN e.status = 'ACCEPTED' THEN 'SENT' ELSE 'FAILED' END,
+                    provider_message_id = e.provider_message_id,
+                    sent_at = e.accepted_at, last_attempted_at = e.last_attempted_at,
+                    attempt_count = e.attempt_count, last_error = e.last_error
+                FROM transactional_email_outbox e
+                WHERE e.id = ? AND e.message_type = 'TAX_INVOICE' AND e.aggregate_type = 'SALES_INVOICE'
+                  AND e.aggregate_id = a.invoice_id AND e.idempotency_key = 'invoice-delivery:' || a.id::text
+                  AND e.status IN ('ACCEPTED', 'FAILED') AND a.status <> 'SENT'
+                """, id);
     }
 
     public String providerMessageId(UUID id) {

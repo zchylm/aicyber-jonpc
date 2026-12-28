@@ -1,6 +1,11 @@
 package com.aicyber.backend.payment.service;
 
 import com.aicyber.backend.payment.dto.MockPaymentResponse;
+import com.aicyber.backend.email.repository.EmailOutboxRepository;
+import com.aicyber.backend.email.service.EmailOutboxService;
+import com.aicyber.backend.email.template.EmailTemplateFactory;
+import com.aicyber.backend.invoice.email.TransactionalInvoiceEmailSender;
+import com.aicyber.backend.invoice.repository.InvoiceRepository;
 import com.aicyber.backend.order.repository.OrderHistoryRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +32,38 @@ class MockPaymentWorkflowServiceIntegrationTest {
 
     @Autowired
     private OrderHistoryRepository orderHistoryRepository;
+
+    @Test
+    void scheduledRetryUpdatesOnlyTheMatchingInvoiceAttempt(
+            @Autowired InvoiceRepository invoices, @Autowired EmailOutboxRepository queue,
+            @Autowired EmailOutboxService outbox, @Autowired EmailTemplateFactory templates) {
+        isolateRewardProgram();
+        UUID user = createUser();
+        var checkout = service.create(user, createBuildRequest(user, 2347), "retry-invoice");
+        var paid = service.complete(user, checkout.paymentId(), "SUCCEEDED");
+        var invoice = invoices.findById(paid.invoiceId()).orElseThrow();
+        var attempt = invoices.createDeliveryAttempt(invoice.id(), invoice.buyerEmail());
+        var sender = new TransactionalInvoiceEmailSender(outbox, templates, "orders@example.test");
+        sender.prepare(invoice, attempt.id());
+        sender.prepare(invoice, attempt.id());
+        UUID message = jdbcTemplate.queryForObject(
+                "SELECT id FROM transactional_email_outbox WHERE idempotency_key = ?",
+                UUID.class, "invoice-delivery:" + attempt.id());
+        assertEquals(true, queue.claim(message));
+        invoices.markDeliveryFailed(attempt.id(), "temporary");
+        queue.markRetryPending(message, "temporary", java.time.OffsetDateTime.now().minusHours(1));
+        var other = invoices.createDeliveryAttempt(invoice.id(), invoice.buyerEmail());
+        // Exercise the dispatcher entry point with a local, deterministic gateway.
+        var worker = new EmailOutboxService(queue, mail -> "accepted-test");
+        assertEquals("accepted-test", worker.deliver(message));
+        assertEquals("accepted-test", worker.deliver(message));
+        assertEquals("SENT", jdbcTemplate.queryForObject(
+                "SELECT status FROM invoice_delivery_attempts WHERE id = ?", String.class, attempt.id()));
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT attempt_count FROM invoice_delivery_attempts WHERE id = ?", Integer.class, attempt.id()));
+        assertEquals("PENDING", jdbcTemplate.queryForObject(
+                "SELECT status FROM invoice_delivery_attempts WHERE id = ?", String.class, other.id()));
+    }
 
     @Test
     void successfulPaymentCreatesOneRewardEntryAndIsSafeToReplay() {

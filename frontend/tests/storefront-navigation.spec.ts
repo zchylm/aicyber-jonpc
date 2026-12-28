@@ -67,10 +67,15 @@ test('returns and shipping use the same in-page policy dialog from the storefron
 
 async function moduleInView(page: Page, target: string) {
   await expect(page).toHaveURL(new RegExp(`${target}$`));
+  // A moving section can pass through the target area. Wait until it settles
+  // before the next click or reload can interrupt the current smooth scroll.
+  let previousY: number | undefined;
   await expect.poll(async () => {
     const box = await page.locator(target).boundingBox();
-    return box !== null && box.y > -100 && box.y < page.viewportSize()!.height / 2;
-  }, { message: `${target} must actually scroll into the viewport` }).toBe(true);
+    const settled = box !== null && previousY !== undefined && Math.abs(previousY - box.y) < 1;
+    previousY = box?.y;
+    return settled && box !== null && box.y > -100 && box.y < page.viewportSize()!.height / 2;
+  }, { intervals: [100, 150, 250], message: `${target} must settle in the viewport` }).toBe(true);
 }
 
 test.beforeEach(async ({ page }) => {

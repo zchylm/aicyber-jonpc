@@ -77,6 +77,7 @@ public class MockPaymentSettlementService {
 
     private Payment ownedPayment(UUID userId, UUID paymentId) {
         return paymentRepository.lockOwned(paymentId, userId)
+                .filter(payment -> "MOCK".equals(payment.provider()))
                 .orElseThrow(() -> new IllegalArgumentException("Payment was not found for this account"));
     }
 }

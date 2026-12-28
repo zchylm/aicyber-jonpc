@@ -68,33 +68,24 @@ public class StripePaymentWorkflowService {
     public StripePaymentResponse create(UUID userId, String requestReference, String idempotencyKey) {
         properties.requireCheckoutConfigured();
         User user = users.findById(userId).orElseThrow(() -> new IllegalArgumentException("User account not found"));
-        OffsetDateTime expiresAt = OffsetDateTime.now().plusMinutes(properties.checkoutMinutes());
+        // Stripe checks its 30-minute minimum on arrival, after DB and network latency.
+        OffsetDateTime expiresAt = OffsetDateTime.now().plusMinutes(Math.max(31, properties.checkoutMinutes()));
         Payment payment = paymentService.createStripe(userId, requestReference, idempotencyKey, expiresAt);
-        if (!"STRIPE".equals(payment.provider()) || "SUCCEEDED".equals(payment.status())) {
-            return response(userId, payment, null);
+        if (!"CREATED".equals(payment.status())) return response(userId, payment, null);
+        StripeCheckoutGateway.CheckoutSession session;
+        if (payment.providerCheckoutSessionId() == null) {
+            // Retrying the same Stripe idempotency key requires the original expiry too.
+            OffsetDateTime deadline = payment.expiresAt() == null ? expiresAt : payment.expiresAt();
+            if (!deadline.isAfter(OffsetDateTime.now())) {
+                return response(userId, settlement.cancel(payment.id()), null);
+            }
+            session = stripe.create(payment, user.email(), deadline.toEpochSecond());
+            payment = payments.attachStripeSession(payment.id(), session.id());
+        } else {
+            // A failed lookup says nothing about whether the existing session is payable.
+            session = stripe.retrieve(payment.providerCheckoutSessionId());
         }
-        try {
-            StripeCheckoutGateway.CheckoutSession session;
-            if (payment.providerCheckoutSessionId() == null) {
-                session = stripe.create(payment, user.email(), expiresAt.toEpochSecond());
-                payment = payments.attachStripeSession(payment.id(), session.id());
-            } else {
-                session = stripe.retrieve(payment.providerCheckoutSessionId());
-            }
-            if ("paid".equals(session.paymentStatus())) {
-                complete(payment, session.paymentIntentId());
-                payment = payments.findOwned(payment.id(), userId).orElseThrow();
-                return response(userId, payment, null);
-            }
-            if (session.url() == null || session.url().isBlank()) {
-                settlement.cancel(payment.id());
-                throw new IllegalStateException("Stripe Checkout session has expired. Start a new payment attempt.");
-            }
-            return response(userId, payment, session.url());
-        } catch (RuntimeException exception) {
-            settlement.fail(payment.id(), "Stripe Checkout could not be prepared");
-            throw exception;
-        }
+        return reconcile(userId, payment, session);
     }
 
     public StripePaymentResponse status(UUID userId, UUID paymentId) {
@@ -102,19 +93,30 @@ public class StripePaymentWorkflowService {
         Payment payment = payments.findOwned(paymentId, userId)
                 .orElseThrow(() -> new IllegalArgumentException("Stripe payment was not found for this account"));
         if (!"STRIPE".equals(payment.provider())) throw new IllegalArgumentException("Payment is not a Stripe payment");
+        if ("SUCCEEDED".equals(payment.status()) || payment.providerCheckoutSessionId() == null) {
+            return response(userId, payment, null);
+        }
+        return reconcile(userId, payment, stripe.retrieve(payment.providerCheckoutSessionId()));
+    }
+
+    private StripePaymentResponse reconcile(UUID userId, Payment payment, StripeCheckoutGateway.CheckoutSession session) {
+        if (!payment.providerCheckoutSessionId().equals(session.id())) {
+            throw new IllegalStateException("Unexpected Stripe Checkout session");
+        }
         String checkoutUrl = null;
-        if (!"SUCCEEDED".equals(payment.status()) && payment.providerCheckoutSessionId() != null) {
-            StripeCheckoutGateway.CheckoutSession session = stripe.retrieve(payment.providerCheckoutSessionId());
-            if ("paid".equals(session.paymentStatus())) {
-                complete(payment, session.paymentIntentId());
-                payment = payments.findOwned(payment.id(), userId).orElseThrow();
-            } else if ("expired".equals(session.status())
-                    && ("CREATED".equals(payment.status()) || "PROCESSING".equals(payment.status()))) {
-                settlement.cancel(payment.id());
-                payment = payments.findOwned(payment.id(), userId).orElseThrow();
-            } else if ("CREATED".equals(payment.status()) || "PROCESSING".equals(payment.status())) {
-                checkoutUrl = session.url();
+        if ("paid".equals(session.paymentStatus())) {
+            validateAmount(payment, session.amountTotal(), session.currency());
+            complete(payment, session.paymentIntentId());
+            payment = payments.findOwned(payment.id(), userId).orElseThrow();
+        } else if ("complete".equals(session.status())) {
+            payment = settlement.markProcessing(payment.id());
+        } else if ("expired".equals(session.status())) {
+            payment = settlement.cancel(payment.id());
+        } else if ("CREATED".equals(payment.status())) {
+            if (!"open".equals(session.status()) || session.url() == null || session.url().isBlank()) {
+                throw new IllegalStateException("Unable to verify Stripe Checkout. Resume this payment in My Orders.");
             }
+            checkoutUrl = session.url();
         }
         return response(userId, payment, checkoutUrl);
     }
@@ -125,14 +127,19 @@ public class StripePaymentWorkflowService {
         if (event.checkoutSessionId() == null) throw new IllegalArgumentException("Stripe Checkout session is missing");
         Payment payment = payments.findByStripeSession(event.checkoutSessionId())
                 .orElseThrow(() -> new IllegalArgumentException("Stripe Checkout session is not recognised"));
-        validateAmount(payment, event);
+        validateAmount(payment, event.amountTotal(), event.currency());
 
         switch (event.type()) {
             case "checkout.session.completed" -> {
                 if ("paid".equals(event.paymentStatus())) complete(payment, event.paymentIntentId());
                 else settlement.markProcessing(payment.id());
             }
-            case "checkout.session.async_payment_succeeded" -> complete(payment, event.paymentIntentId());
+            case "checkout.session.async_payment_succeeded" -> {
+                if (!"paid".equals(event.paymentStatus())) {
+                    throw new IllegalStateException("Stripe has not confirmed payment");
+                }
+                complete(payment, event.paymentIntentId());
+            }
             case "checkout.session.async_payment_failed" -> settlement.fail(payment.id(), "Stripe payment was not completed");
             case "checkout.session.expired" -> settlement.cancel(payment.id());
             default -> { }
@@ -150,11 +157,11 @@ public class StripePaymentWorkflowService {
         return result;
     }
 
-    private void validateAmount(Payment payment, StripeCheckoutGateway.CheckoutEvent event) {
-        if (event.amountTotal() == null || event.amountTotal() != payment.amountCents()) {
+    private void validateAmount(Payment payment, Long amount, String currency) {
+        if (amount == null || amount != payment.amountCents()) {
             throw new IllegalStateException("Stripe payment amount does not match the order");
         }
-        if (event.currency() == null || !event.currency().toUpperCase(Locale.ROOT).equals(payment.currency())) {
+        if (currency == null || !currency.toUpperCase(Locale.ROOT).equals(payment.currency())) {
             throw new IllegalStateException("Stripe payment currency does not match the order");
         }
     }

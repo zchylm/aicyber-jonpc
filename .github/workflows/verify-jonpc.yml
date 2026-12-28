@@ -1,0 +1,45 @@
+name: Verify JON.PC
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [unit, db, ui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.check != 'ui'
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - uses: actions/setup-node@v6
+        if: matrix.check == 'ui'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Locate local PostgreSQL
+        if: matrix.check == 'db'
+        run: |
+          test -x "$(pg_config --bindir)/initdb"
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+      - name: Install frontend test dependencies
+        if: matrix.check == 'ui'
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Check isolated ${{ matrix.check }} suite
+        run: bash skills/jonpc-verification/scripts/verify.sh "${{ matrix.check }}"

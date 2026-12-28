@@ -30,20 +30,24 @@ public class TransactionalInvoiceEmailSender implements InvoiceEmailSender {
     }
 
     @Override
+    public void prepare(SalesInvoice invoice, UUID deliveryAttemptId) {
+        outbox.enqueue(draft(invoice, deliveryAttemptId));
+    }
+
+    @Override
     public String send(SalesInvoice invoice, UUID deliveryAttemptId) {
-        String productName = invoice.lines().stream()
-                .findFirst()
-                .map(line -> line.description())
-                .filter(description -> !description.isBlank())
-                .orElse("Your JON.PC");
+        // The same key also covers an immediate send racing the scheduled dispatcher.
+        return outbox.enqueueAndSend(draft(invoice, deliveryAttemptId));
+    }
+
+    private EmailDraft draft(SalesInvoice invoice, UUID deliveryAttemptId) {
         EmailContent content = templates.invoice(invoice.buyerName(), invoice.invoiceNumber(), invoice.orderReference(),
-                productName, invoice.amountPaidCents(), invoice.founderNumber(), invoice.founderTierName(),
-                invoice.founderCashbackAmountCents());
-        return outbox.enqueueAndSend(new EmailDraft(
+                invoice.lines(), "Your JON.PC", invoice.amountPaidCents(), invoice.founderCashbackAmountCents());
+        return new EmailDraft(
                 "TAX_INVOICE", invoice.buyerEmail(), invoice.buyerName(), ordersFrom,
                 content.subject(), content.text(), content.html(),
                 new EmailAttachment(invoice.invoiceNumber() + ".pdf", "application/pdf", invoice.pdfContent()),
                 "SALES_INVOICE", invoice.id(), "invoice-delivery:" + deliveryAttemptId
-        ));
+        );
     }
 }

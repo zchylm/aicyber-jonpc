@@ -91,8 +91,10 @@ public class BankTransferSettlementService {
         }
         String note = requireText(reviewNote, 500, "Add an internal note before rejecting the transfer");
         Payment rejected = paymentRepository.markBankRejected(payment.id(), adminId, note);
-        salesOrderService.releaseReservation(payment.orderId());
-        founderDiscounts.release(payment.orderId());
+        if (!paymentRepository.hasOtherActiveAttempt(payment.orderId(), payment.id())) {
+            salesOrderService.releaseReservation(payment.orderId());
+            founderDiscounts.release(payment.orderId());
+        }
         return rejected;
     }
 

@@ -38,7 +38,18 @@ public class DeliveryDetailsController {
     @GetMapping("/{reference}")
     public ResponseEntity<DeliveryDetails> get(Authentication authentication, @PathVariable String reference) {
         UUID requestId = ownedRequest(authentication, reference);
-        return find(requestId).map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
+        var saved = find(requestId);
+        if (saved.isEmpty()) return ResponseEntity.noContent().build();
+        DeliveryDetails details = saved.get();
+        return ResponseEntity.ok(jdbc.query("""
+                SELECT p.id, p.provider FROM payments p JOIN sales_orders s ON s.id = p.order_id
+                WHERE s.build_request_id = ? AND s.status = 'PENDING_PAYMENT'
+                  AND p.provider IN ('STRIPE','BANK_TRANSFER') AND p.status IN ('CREATED','PROCESSING')
+                  AND (p.provider <> 'STRIPE' OR p.provider_checkout_session_id IS NOT NULL)
+                """, (rs, row) -> new DeliveryDetails(details.deliveryMethod(), details.recipientName(),
+                details.phone(), details.addressLine1(), details.addressLine2(), details.suburb(), details.state(),
+                details.postcode(), rs.getObject(1, UUID.class), rs.getString(2)), requestId)
+                .stream().findFirst().orElse(details));
     }
 
     private java.util.Optional<DeliveryDetails> find(UUID requestId) {
@@ -53,7 +64,11 @@ public class DeliveryDetailsController {
     @PutMapping("/{reference}")
     @Transactional
     public DeliveryDetails save(Authentication authentication, @PathVariable String reference, @RequestBody DeliveryDetails details) {
-        UUID requestId = ownedRequest(authentication, reference);
+        UUID requestId = jdbc.query("""
+                SELECT id FROM build_requests WHERE request_reference = ? AND user_id = ?
+                  AND status <> 'CANCELLED' FOR UPDATE
+                """, (rs, row) -> rs.getObject(1, UUID.class), reference, UUID.fromString(authentication.getName()))
+                .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order request not found"));
         String method = details == null || details.deliveryMethod() == null ? "DELIVERY" : details.deliveryMethod().trim().toUpperCase(Locale.ROOT);
         if (details == null || !List.of("DELIVERY", "PICKUP").contains(method)
                 || invalid(details.recipientName(), 160) || invalid(details.phone(), 40)
@@ -70,10 +85,26 @@ public class DeliveryDetailsController {
         }
         String phone = australianPhone(details.phone());
         if (phone == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a valid Australian mobile or landline number");
-        Long paid = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM sales_orders WHERE build_request_id = ? AND status = 'PAID'
-                """, Long.class, requestId);
-        if (paid != null && paid > 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "A paid order's delivery address cannot be changed here");
+        boolean pickup = "PICKUP".equals(method);
+        DeliveryDetails next = new DeliveryDetails(method, details.recipientName().trim(), phone,
+                pickup ? PICKUP_ADDRESS : details.addressLine1().trim(),
+                pickup ? null : blankToNull(details.addressLine2()),
+                pickup ? PICKUP_SUBURB : details.suburb().trim(),
+                pickup ? "VIC" : details.state().trim().toUpperCase(Locale.ROOT),
+                pickup ? PICKUP_POSTCODE : details.postcode().trim());
+        String status = jdbc.query("SELECT status FROM sales_orders WHERE build_request_id = ? FOR UPDATE",
+                (rs, row) -> rs.getString(1), requestId).stream().findFirst().orElse(null);
+        if (status != null && !"PENDING_PAYMENT".equals(status)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This order's delivery address is locked");
+        }
+        if (status != null && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM payments p JOIN sales_orders s ON s.id = p.order_id
+                    WHERE s.build_request_id = ? AND p.status IN ('CREATED','PROCESSING'))
+                """, Boolean.class, requestId))) {
+            if (find(requestId).filter(next::equals).isPresent()) return next;
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Resume your current payment and close it before changing delivery details.");
+        }
         jdbc.update("""
                 INSERT INTO build_delivery_details
                     (build_request_id, delivery_method, recipient_name, phone, address_line_1, address_line_2, suburb, state, postcode)
@@ -82,13 +113,9 @@ public class DeliveryDetailsController {
                     delivery_method = EXCLUDED.delivery_method, recipient_name = EXCLUDED.recipient_name, phone = EXCLUDED.phone,
                     address_line_1 = EXCLUDED.address_line_1, address_line_2 = EXCLUDED.address_line_2,
                     suburb = EXCLUDED.suburb, state = EXCLUDED.state, postcode = EXCLUDED.postcode
-                """, requestId, method, details.recipientName().trim(), phone,
-                "PICKUP".equals(method) ? PICKUP_ADDRESS : details.addressLine1().trim(),
-                "PICKUP".equals(method) ? null : blankToNull(details.addressLine2()),
-                "PICKUP".equals(method) ? PICKUP_SUBURB : details.suburb().trim(),
-                "PICKUP".equals(method) ? "VIC" : details.state().trim().toUpperCase(Locale.ROOT),
-                "PICKUP".equals(method) ? PICKUP_POSTCODE : details.postcode().trim());
-        return find(requestId).orElseThrow();
+                """, requestId, method, next.recipientName(), phone, next.addressLine1(), next.addressLine2(),
+                next.suburb(), next.state(), next.postcode());
+        return next;
     }
 
     private UUID ownedRequest(Authentication authentication, String reference) {
@@ -107,7 +134,12 @@ public class DeliveryDetailsController {
     private String blankToNull(String value) { return value == null || value.isBlank() ? null : value.trim(); }
 
     public record DeliveryDetails(String deliveryMethod, String recipientName, String phone, String addressLine1, String addressLine2,
-                                  String suburb, String state, String postcode) {
+                                  String suburb, String state, String postcode, UUID activePaymentId, String activeProvider) {
+        public DeliveryDetails(String method, String recipientName, String phone, String addressLine1, String addressLine2,
+                               String suburb, String state, String postcode) {
+            this(method, recipientName, phone, addressLine1, addressLine2, suburb, state, postcode, null, null);
+        }
+
         public DeliveryDetails(String recipientName, String phone, String addressLine1, String addressLine2,
                                String suburb, String state, String postcode) {
             this("DELIVERY", recipientName, phone, addressLine1, addressLine2, suburb, state, postcode);

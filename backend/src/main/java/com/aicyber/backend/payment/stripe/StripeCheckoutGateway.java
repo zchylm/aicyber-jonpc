@@ -8,7 +8,8 @@ public interface StripeCheckoutGateway {
     CheckoutSession expire(String checkoutSessionId);
     CheckoutEvent parseWebhook(String payload, String signature);
 
-    record CheckoutSession(String id, String url, String status, String paymentStatus, String paymentIntentId) {}
+    record CheckoutSession(String id, String url, String status, String paymentStatus, String paymentIntentId,
+                           Long amountTotal, String currency) {}
 
     record CheckoutEvent(
             String id,

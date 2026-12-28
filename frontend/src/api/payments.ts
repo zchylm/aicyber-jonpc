@@ -45,14 +45,20 @@ export type DeliveryDetails = {
   postcode: string;
 };
 
-export async function fetchDeliveryDetails(token: string, reference: string): Promise<DeliveryDetails | null> {
+export function closePayment(token: string, paymentId: string) {
+  return request<void>(`/api/orders/payments/${encodeURIComponent(paymentId)}/close`, token, {});
+}
+
+type SavedDelivery = DeliveryDetails & { activePaymentId?: string; activeProvider?: "STRIPE" | "BANK_TRANSFER" };
+
+export async function fetchDeliveryDetails(token: string, reference: string): Promise<SavedDelivery | null> {
   const response = await fetch(`${apiBaseUrl}/api/orders/delivery/${encodeURIComponent(reference)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!response.ok) throw new Error(`Unable to load delivery address (${response.status})`);
   if (response.status === 204) return null;
   const body = await response.text();
-  return body ? JSON.parse(body) as DeliveryDetails : null;
+  return body ? JSON.parse(body) as SavedDelivery : null;
 }
 
 export async function saveDeliveryDetails(token: string, reference: string, details: DeliveryDetails): Promise<DeliveryDetails> {

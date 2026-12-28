@@ -11,7 +11,13 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify-jonpc.yml
+
   build:
+    # Feature branches run only the isolated catalogue, payment and browser suites.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -70,7 +76,7 @@ jobs:
 
   deploy:
     if: github.repository == 'zchylm/aicyber-jonpc' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:

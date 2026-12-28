@@ -41,7 +41,7 @@ public class InvoiceRepository {
                 JOIN payments p ON p.order_id = s.id
                 JOIN users u ON u.id = s.user_id
                 LEFT JOIN build_requests b ON b.id = s.build_request_id
-                LEFT JOIN build_delivery_details d ON d.build_request_id = b.id
+                LEFT JOIN sales_order_delivery d ON d.sales_order_id = s.id
                 LEFT JOIN reward_commitments c ON c.order_id = s.id AND c.status <> 'VOID'
                 LEFT JOIN reward_founder_tiers t ON t.id = c.tier_id
                 WHERE s.id = ? AND p.id = ?
@@ -100,7 +100,7 @@ public class InvoiceRepository {
 
     public record OrderSystemLine(String sku, String name, long unitPriceCents, int quantity, long lineTotalCents) {}
 
-    public void create(SalesInvoice invoice) {
+    public InvoiceDeliveryAttempt create(SalesInvoice invoice) {
         jdbcTemplate.update("""
                 INSERT INTO sales_invoices
                     (id, sales_order_id, payment_id, invoice_number, document_type, status,
@@ -131,10 +131,7 @@ public class InvoiceRepository {
                     line.quantity(), line.unitPriceExGstCents(), line.gstRateBasisPoints(), line.gstCents(),
                     line.lineTotalCents(), line.taxable());
         }
-        jdbcTemplate.update("""
-                INSERT INTO invoice_delivery_attempts (id, invoice_id, recipient_email)
-                VALUES (?, ?, ?)
-                """, UUID.randomUUID(), invoice.id(), invoice.buyerEmail());
+        return createDeliveryAttempt(invoice.id(), invoice.buyerEmail());
     }
 
     public Optional<SalesInvoice> findByOrder(UUID orderId) {

@@ -83,6 +83,17 @@ class OrderCancellationIntegrationTest {
     }
 
     @Test
+    void cannotReleaseAJustCreatedStripeAttemptBeforeSessionAttachment() {
+        UUID customer = user();
+        UUID requestId = request(customer);
+        address(requestId);
+        var payment = payments.createStripe(customer, "REQ-" + requestId, UUID.randomUUID().toString(),
+                OffsetDateTime.now().plusMinutes(30));
+        assertThrows(ResponseStatusException.class, () -> history.closePayment(auth(customer), payment.id()));
+        assertEquals("CREATED", jdbc.queryForObject("SELECT status FROM payments WHERE id = ?", String.class, payment.id()));
+    }
+
+    @Test
     void openStripeCheckoutIsExpiredBeforeTheOrderAndFounderPlaceAreReleased() {
         UUID customer = user();
         UUID requestId = request(customer);
@@ -91,9 +102,9 @@ class OrderCancellationIntegrationTest {
                 OffsetDateTime.now().plusMinutes(30));
         jdbc.update("UPDATE payments SET provider_checkout_session_id = 'cs_test_cancel' WHERE id = ?", payment.id());
         when(stripe.retrieve("cs_test_cancel")).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_cancel", "https://checkout.stripe.test", "open", "unpaid", null));
+                new StripeCheckoutGateway.CheckoutSession("cs_test_cancel", "https://checkout.stripe.test", "open", "unpaid", null, null, null));
         when(stripe.expire("cs_test_cancel")).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_cancel", null, "expired", "unpaid", null));
+                new StripeCheckoutGateway.CheckoutSession("cs_test_cancel", null, "expired", "unpaid", null, null, null));
 
         history.cancel(auth(customer), requestId);
 
