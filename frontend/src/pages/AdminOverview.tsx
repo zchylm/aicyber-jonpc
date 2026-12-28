@@ -46,10 +46,11 @@ type Props = {
   onNavigate: (view: "custom-build-review" | "inventory") => void;
   onOrders: (queue: OrderQueue, status?: string) => void;
   onBank: () => void;
+  onSystems: () => void;
   onOpen: (id: string) => void;
 };
 
-export default function Overview({ data, onNavigate, onOrders, onBank, onOpen }: Props) {
+export default function Overview({ data, onNavigate, onOrders, onBank, onSystems, onOpen }: Props) {
   const { overview: stats, latest, bank } = data;
   const tasks: Task[] = [
     { label: "Check payments", count: stats.paymentIssues, icon: "issue", priority: "urgent", open: () => onOrders("PAYMENT") },
@@ -60,6 +61,7 @@ export default function Overview({ data, onNavigate, onOrders, onBank, onOpen }:
     { label: "Review custom builds", count: stats.customReviewsNeeded, icon: "build", priority: "review", open: () => onNavigate("custom-build-review"),
       detail: stats.oldestCustomReviewHours ? "Oldest " + stats.oldestCustomReviewHours + "h" : undefined },
     { label: "Prepare paid orders", count: stats.preparingOrders, icon: "box", priority: "routine", open: () => onOrders("PREPARING") },
+    { label: "Check sold-out PCs", count: stats.featuredSystemsSoldOut, icon: "stock", priority: "routine", open: onSystems },
   ];
   const active = tasks.filter(task => task.count > 0);
   const total = active.reduce((sum, item) => sum + item.count, 0);
@@ -81,7 +83,7 @@ export default function Overview({ data, onNavigate, onOrders, onBank, onOpen }:
           <span>{task.label}{task.detail && <small>{task.detail}</small>}</span>
           <strong>{task.count}</strong><AdminIcon name="arrow" />
         </button>)}
-        {!total && <div className="ops-empty"><span className="ops-symbol"><AdminIcon name="check" /></span>No orders or builds need action.</div>}
+        {!total && <div className="ops-empty"><span className="ops-symbol"><AdminIcon name="check" /></span>No tasks waiting.</div>}
       </section>
       <section className="ops-panel" aria-label="Latest orders">
         <header><h2>Latest orders</h2><button type="button" onClick={() => onOrders("ALL")}>View all <AdminIcon name="arrow" /></button></header>
@@ -94,7 +96,7 @@ export default function Overview({ data, onNavigate, onOrders, onBank, onOpen }:
       </section>
       <section className="ops-panel ops-stock" aria-label="Inventory watch">
         <header><h2>Inventory watch</h2><button type="button" onClick={() => onNavigate("inventory")}>Inventory <AdminIcon name="arrow" /></button></header>
-        {stats.inventoryAlerts.map(item => <button className="ops-item" type="button" key={item.itemType + item.sku} onClick={() => onNavigate("inventory")}>
+        {stats.inventoryAlerts.map(item => <button className="ops-item" type="button" key={item.itemType + item.sku} onClick={item.itemType === "SYSTEM" ? onSystems : () => onNavigate("inventory")}>
           <span>{item.name}<small>{item.sku}</small></span>
           <strong className={item.availableQuantity <= 0 ? "ops-danger" : ""}>{item.availableQuantity <= 0 ? "Sold out" : item.availableQuantity + " left"}</strong>
         </button>)}

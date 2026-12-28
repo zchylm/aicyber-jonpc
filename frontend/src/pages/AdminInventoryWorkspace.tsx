@@ -29,9 +29,9 @@ const emptyItem = {
   status: "ACTIVE",
 };
 
-function AdminInventoryWorkspace({ refreshKey }: { refreshKey: number }) {
+function AdminInventoryWorkspace({ refreshKey, showSystems }: { refreshKey: number; showSystems?: boolean }) {
   const [inventory, setInventory] = useState<AdminInventory | null>(null);
-  const [view, setView] = useState<InventoryView>("stock");
+  const [view, setView] = useState<InventoryView>(showSystems ? "systems" : "stock");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");

@@ -9,7 +9,7 @@ const orders = Array.from({ length: 27 }, (_, index) => ({
   createdAt: new Date(Date.parse(createdAt) - index * 1920000).toISOString(),
 }));
 const stats = {
-  totalOrders: 27, ordersToday: 8, revenueTodayCents: 1479430, pendingPaymentOrders: 2,
+  totalOrders: 27, featuredSystemsSoldOut: 1, ordersToday: 8, revenueTodayCents: 1479430, pendingPaymentOrders: 2,
   paymentIssues: 1, deliveryIssues: 0, invoiceEmailIssues: 0, missingInvoices: 0,
   customReviewsNeeded: 2, oldestCustomReviewHours: 4, preparingOrders: 3,
   customRequestsToday: 2, rewardsAllocatedTodayCents: 38485,
@@ -33,7 +33,7 @@ async function mockAdmin(page: Page, mode: 'busy' | 'empty' | 'failed' | 'custom
     switch (url.pathname) {
       case '/api/admin/overview':
         return reply(mode === 'empty' ? { ...stats, ordersToday: 0, revenueTodayCents: 0, pendingPaymentOrders: 0, preparingOrders: 0,
-          paymentIssues: 0, customReviewsNeeded: 0, inventoryAlerts: [], recentActivity: [] } : stats);
+          paymentIssues: 0, featuredSystemsSoldOut: 0, customReviewsNeeded: 0, inventoryAlerts: [], recentActivity: [] } : stats);
       case '/api/admin/orders': {
         const size = Number(url.searchParams.get('size'));
         const current = Number(url.searchParams.get('page'));
@@ -42,6 +42,8 @@ async function mockAdmin(page: Page, mode: 'busy' | 'empty' | 'failed' | 'custom
       }
       case '/api/admin/orders/0':
         return reply({ ...orders[0], configuration: { answers: { systemSku: 'TEST' } }, systems: [], payments: [] });
+      case '/api/admin/custom-build-review':
+        return reply([{ id: '1', name: 'Sample', requestReference: 'BUILD-101', createdAt, email: 'build@example.invalid' }]);
       case '/api/admin/bank-transfers':
         if (mode === 'failed') return route.fulfill({ status: 503, json: { detail: 'Bank queue unavailable' }, headers });
         return reply(mode === 'empty' ? [] : [{ ...orders[0], orderId: '0', paymentId: 'p1', paymentReference: 'ANZ-TEST', customerReportedAt: createdAt }]);
@@ -57,7 +59,8 @@ for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: width > 620 ? 960 : 844 });
     await mockAdmin(page);
     const work = page.getByRole('region', { name: 'Needs attention' });
-    await expect(work).toContainText('7 tasks');
+    if (width < 620) await expect(page.getByRole('combobox', { name: 'More sections' })).toBeVisible();
+    await expect(work).toContainText('8 tasks');
     await expect(work.getByRole('button').first()).toContainText('Check payments');
     await expect(page.getByRole('button', { name: /Verify bank transfers/ })).toBeInViewport();
     await expect(page.getByRole('button', { name: /Orders today/ })).toContainText('8');
@@ -85,6 +88,10 @@ test('admin shortcuts and pagination reach an older order', async ({ page }) => 
   await page.getByRole('button', { name: /SO-9850426007/ }).click();
   await expect(page.getByRole('complementary', { name: /Order SO-/ })).toContainText('$7,337.15');
   await page.getByRole('button', { name: 'Close order' }).click();
+  await page.getByRole('button', { name: /Review custom builds/ }).click();
+  await expect(page.getByText('BUILD-101')).toBeVisible();
+  expect(requests.some(r => r.includes('custom-build-review?pending=true'))).toBeTruthy();
+  await page.getByRole('button', { name: 'Overview' }).click();
   await page.getByRole('button', { name: /Orders today/ }).click();
   await expect(page.locator('.ops-order-link')).toHaveCount(25);
   expect(requests.some(r => r.includes('queue=TODAY'))).toBeTruthy();
@@ -92,13 +99,13 @@ test('admin shortcuts and pagination reach an older order', async ({ page }) => 
 
 test('admin distinguishes empty queues from incomplete data', async ({ page }) => {
   await mockAdmin(page, 'empty');
-  await expect(page.getByText('No orders or builds need action.')).toBeVisible();
+  await expect(page.getByText('No tasks waiting.')).toBeVisible();
   await expect(page.getByText('No orders yet.')).toBeVisible();
   await page.unrouteAll();
   await mockAdmin(page, 'failed');
   await page.reload();
   await expect(page.getByRole('alert')).toContainText('Bank queue unavailable');
-  await expect(page.getByText('No orders or builds need action.')).toHaveCount(0);
+  await expect(page.getByText('No tasks waiting.')).toHaveCount(0);
 });
 
 test('customer cannot load admin queues', async ({ page }) => {

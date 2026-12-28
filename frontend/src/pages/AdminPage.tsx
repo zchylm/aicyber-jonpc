@@ -29,6 +29,8 @@ import Overview, { AdminIcon, type Dashboard } from "./AdminOverview";
 
 type AdminView = "overview" | "orders" | "custom-build-review" | "inventory" | "rewards";
 
+const adminViews: AdminView[] = ["overview", "orders", "custom-build-review", "inventory", "rewards"];
+
 function AdminPage() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(() => !window.localStorage.getItem(authTokenKey));
@@ -51,6 +53,7 @@ function AdminPage() {
   const [orderStatus, setOrderStatus] = useState("");
   const [selectedOrder, setSelectedOrder] = useState<AdminOrderDetail | null>(null);
   const [rewards, setRewards] = useState<AdminRewards | null>(null);
+  const [showSystems, setShowSystems] = useState(false);
   const [inventoryRefreshKey, setInventoryRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,7 +119,8 @@ function AdminPage() {
     return () => { current = false; window.clearTimeout(timer); };
   }, [user, view, refreshKey, page, orderQuery, orderStatus, queue, bankOnly]);
 
-  function changeView(next: AdminView, filter: OrderQueue = "ALL", status = "", bank = false) {
+  function changeView(next: AdminView, filter: OrderQueue = "ALL", status = "", bank = false, systems = false) {
+    setShowSystems(systems);
     detailRequest.current++;
     setSelectedOrder(null);
     setQueue(filter);
@@ -185,12 +189,18 @@ function AdminPage() {
         <a href="/#top" className="admin-brand" aria-label="Return to JON. PC"><BrandLockup /></a>
         <span className="admin-workspace-label">Admin workspace</span>
         <nav aria-label="Admin navigation">
-          {(["overview", "orders", "custom-build-review", "inventory", "rewards"] as AdminView[]).map((item) => (
+          {adminViews.map((item) => (
             <button className={view === item ? "active" : ""} type="button" aria-current={view === item ? "page" : undefined} onClick={() => changeView(item)} key={item}>
               <i />{title(item)}
-
             </button>
           ))}
+          <label className="admin-more">
+            More <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
+            <select aria-label="More sections" value="" onChange={event => changeView(event.target.value as AdminView)}>
+              <option value="" disabled>More sections</option>
+              {adminViews.slice(2).map(item => <option key={item} value={item}>{title(item)}</option>)}
+            </select>
+          </label>
         </nav>
         <div className="admin-profile"><span>{initials(user.displayName)}</span><div><strong>{user.displayName}</strong><small>{user.email}</small></div><button type="button" onClick={signOut}>Sign out</button></div>
       </aside>
@@ -206,7 +216,7 @@ function AdminPage() {
         </header>
         {error && <div className="admin-error" role="alert">{error}</div>}
         {view === "overview" && !unavailable && (dashboard && !loading
-          ? <Overview data={dashboard} onNavigate={changeView} onOrders={(filter, status) => changeView("orders", filter, status)}
+          ? <Overview data={dashboard} onNavigate={changeView} onSystems={() => changeView("inventory", "ALL", "", false, true)} onOrders={(filter, status) => changeView("orders", filter, status)}
               onBank={() => changeView("orders", "ALL", "", true)} onOpen={openOrder} />
           : <EmptyState label="Checking orders and tasks…" />)}
         {view === "orders" && !unavailable && <Orders orders={orders} bankTransfers={bankTransfers} total={orderTotal}
@@ -220,7 +230,7 @@ function AdminPage() {
           void refreshAdminData();
         }} />}
         {view === "custom-build-review" && <AdminCustomBuildReview refreshKey={inventoryRefreshKey} />}
-        {view === "inventory" && <AdminInventoryWorkspace refreshKey={inventoryRefreshKey} />}
+        {view === "inventory" && <AdminInventoryWorkspace key={String(showSystems)} refreshKey={inventoryRefreshKey} showSystems={showSystems} />}
         {view === "rewards" && <Rewards rewards={rewards} />}
       </main>
     </div>

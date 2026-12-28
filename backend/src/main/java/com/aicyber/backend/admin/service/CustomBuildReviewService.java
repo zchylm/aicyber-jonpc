@@ -28,6 +28,14 @@ public class CustomBuildReviewService {
     }
 
     public List<ReviewItem> list() {
+        return load(false, null);
+    }
+
+    public List<ReviewItem> pending() {
+        return load(true, null);
+    }
+
+    private List<ReviewItem> load(boolean pending, UUID requestId) {
         return jdbc.query("""
                 SELECT b.id, b.request_reference, b.name, b.email, b.phone, b.notes, b.direction,
                        COALESCE(b.configuration_snapshot->'answers'->>'budget', 'Not specified') AS budget_range,
@@ -46,7 +54,10 @@ public class CustomBuildReviewService {
                   AND b.status <> 'CANCELLED'
                   AND (q.status = 'ACCEPTED' OR NOT EXISTS
                       (SELECT 1 FROM sales_orders s WHERE s.build_request_id = b.id))
-                ORDER BY b.created_at DESC LIMIT 100
+                  AND (NOT ? OR q.id IS NULL)
+                  AND (?::uuid IS NULL OR b.id = ?)
+                ORDER BY CASE WHEN ? THEN b.created_at END ASC, b.created_at DESC, b.id
+                LIMIT CASE WHEN ? THEN NULL ELSE 100 END
                 """, (rs, row) -> new ReviewItem(
                 UUID.fromString(rs.getString("id")), rs.getString("request_reference"),
                 rs.getString("name"), rs.getString("email"), rs.getString("phone"), rs.getString("notes"), rs.getString("direction"),
@@ -55,7 +66,7 @@ public class CustomBuildReviewService {
                 rs.getString("quote_id") == null ? null : UUID.fromString(rs.getString("quote_id")),
                 rs.getInt("quote_version"), rs.getString("quote_status"), rs.getLong("total_cents"),
                 rs.getString("review_note"), rs.getObject("valid_until", OffsetDateTime.class)
-        ));
+        ), pending, requestId, requestId, pending, pending);
     }
 
     @Transactional
@@ -89,7 +100,7 @@ public class CustomBuildReviewService {
                 VALUES (?, ?, ?, 'SENT', ?, ?, ?, ?)
                 """, quoteId, requestId, nextVersion, request.totalCents(), reviewerId,
                 blankToNull(request.reviewNote()), request.validUntil());
-        ReviewItem published = list().stream().filter(item -> item.id().equals(requestId)).findFirst().orElseThrow();
+        ReviewItem published = load(false, requestId).stream().findFirst().orElseThrow();
         customerEmails.quoteReady(requestId, quoteId, published.email(), published.name(),
                 published.requestReference(), request.totalCents(), request.validUntil());
         return published;

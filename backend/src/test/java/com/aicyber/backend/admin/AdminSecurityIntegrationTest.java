@@ -81,8 +81,10 @@ class AdminSecurityIntegrationTest {
                 FROM generate_series(1,29) n
                 """, user);
         jdbcTemplate.update("""
-                INSERT INTO order_fulfilments(sales_order_id,status)
-                SELECT id, CASE WHEN order_reference = 'OPS-1' THEN 'PREPARING' ELSE 'ISSUE_REPORTED' END
+                INSERT INTO order_fulfilments(sales_order_id,status,delivered_at,issue_reported_at)
+                SELECT id, CASE WHEN order_reference = 'OPS-1' THEN 'PREPARING' ELSE 'ISSUE_REPORTED' END,
+                       CASE WHEN order_reference = 'OPS-2' THEN CURRENT_TIMESTAMP - INTERVAL '5 minutes' END,
+                       CASE WHEN order_reference = 'OPS-2' THEN CURRENT_TIMESTAMP END
                 FROM sales_orders WHERE user_id = ? AND status = 'PAID'
                 """, user);
         jdbcTemplate.update("""

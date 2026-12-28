@@ -165,8 +165,8 @@ export type CustomBuildReviewItem = {
   validUntil: string | null;
 };
 
-export function fetchCustomBuildReviews() {
-  return request<CustomBuildReviewItem[]>("/api/admin/custom-build-review");
+export function fetchCustomBuildReviews(pending = false) {
+  return request<CustomBuildReviewItem[]>("/api/admin/custom-build-review" + (pending ? "?pending=true" : ""));
 }
 
 export function publishCustomBuildQuote(requestId: string, input: { totalCents: number; reviewNote: string; validUntil: string | null }) {

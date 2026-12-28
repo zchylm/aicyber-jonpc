@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -19,7 +20,9 @@ public class AdminCustomBuildReviewController {
     public AdminCustomBuildReviewController(CustomBuildReviewService service) { this.service = service; }
 
     @GetMapping
-    public List<CustomBuildReviewService.ReviewItem> list() { return service.list(); }
+    public List<CustomBuildReviewService.ReviewItem> list(@RequestParam(defaultValue = "false") boolean pending) {
+        return pending ? service.pending() : service.list();
+    }
 
     @PostMapping("/{requestId}/quotes")
     public CustomBuildReviewService.ReviewItem publish(Authentication authentication, @PathVariable UUID requestId,
