@@ -6,7 +6,7 @@ import "./SiteSupport.css";
 function CompanyFooter() {
   return (
     <footer className="company-footer">
-      <div className="company-footer-main">
+      <div className="company-footer-main" data-nosnippet="">
         <div className="company-footer-brand">
           <BrandLockup />
           <p>Purpose-built computers, clearly configured.</p>
@@ -36,7 +36,7 @@ function CompanyFooter() {
           <small>205 Kensington Rd, West Melbourne VIC 3003</small>
         </address>
       </div>
-      <div className="company-footer-base">
+      <div className="company-footer-base" data-nosnippet="">
         <span>© {new Date().getFullYear()} AI CYBER AUSTRALIA PTY LTD</span>
         <a href="#top">Back to top ↑</a>
       </div>

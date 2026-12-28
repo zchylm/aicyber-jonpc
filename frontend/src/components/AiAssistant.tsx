@@ -96,7 +96,7 @@ function AiAssistant() {
   const statusLabel = connectionStatus === "live" ? "Live" : connectionStatus === "unavailable" ? "Unavailable" : "Ready";
 
   return (
-    <div className={isOpen ? "ai-assistant ai-assistant-open" : "ai-assistant"}>
+    <div className={isOpen ? "ai-assistant ai-assistant-open" : "ai-assistant"} data-nosnippet="">
       {isOpen && (
         <section className="ai-panel" aria-label="JON. AI assistant">
           <header className="ai-panel-header">

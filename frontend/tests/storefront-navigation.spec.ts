@@ -46,6 +46,10 @@ test('returns and shipping use the same in-page policy dialog from the storefron
   for (const path of ['/', productPath]) {
     await page.goto(path);
     const footer = page.locator('.company-footer');
+    await expect(footer.locator('div[data-nosnippet] address a')).toHaveAttribute('href', 'mailto:support@jonpc.com.au');
+    await expect(footer.locator('div[data-nosnippet] a[href="#top"]')).toHaveCount(1);
+    await expect(page.locator('div[data-nosnippet] > .ai-launcher')).toHaveCount(1);
+    await expect(page.locator('[data-nosnippet] h1')).toHaveCount(0);
     const returns = footer.getByRole('link', { name: 'Returns & refunds' });
     await expect(returns).toHaveAttribute('href', '/returns/');
 

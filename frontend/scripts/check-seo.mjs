@@ -19,7 +19,11 @@ function meta(key) {
   return matches[0].content;
 }
 
-assert(meta('description').includes('West Melbourne'));
+const description = meta('description');
+assert(description.includes('West Melbourne'));
+assert(description.length <= 110, 'Keep the homepage introduction concise');
+assert.doesNotMatch(description, /@|©|back to top|ask jon/i);
+assert.doesNotMatch(html, /<meta[^>]*name="robots"[^>]*(?:nosnippet|noindex)/i);
 assert.equal(meta('og:title'), title);
 assert.equal(meta('og:url'), home);
 assert.equal(meta('og:type'), 'website');
@@ -84,6 +88,12 @@ const postcodes = deliveryController.match(/MELBOURNE_METRO_POSTCODES = Set\.of\
 for (const page of pages) {
   const document = readFileSync(join(dist, page.path, 'index.html'), 'utf8');
   const url = new URL(page.path, home).href;
+  if (page.page.kind !== 'returns') {
+    for (const part of ['main', 'base']) {
+      const tag = document.match(new RegExp('<div[^>]*class="company-footer-' + part + '"[^>]*>'))?.[0];
+      assert(tag?.includes('data-nosnippet'), page.path + ' must exclude footer ' + part + ' from search snippets');
+    }
+  }
   assert.equal((document.match(/<h1\b/g) ?? []).length, 1, `${page.path} needs one visible H1`);
   assert(!/<meta[^>]*name="robots"[^>]*noindex/i.test(document));
   assert.equal((document.match(/rel="canonical"/g) ?? []).length, 1);
