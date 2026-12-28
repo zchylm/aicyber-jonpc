@@ -40,8 +40,8 @@ if __name__ == "__main__":
         total = junit(Path(path), args[0])
     elif mode == "playwright":
         total = playwright(Path(path))
-        if total < 42:
-            raise SystemExit("Expected at least 42 storefront checks")
+        if total < 48:
+            raise SystemExit("Expected at least 48 storefront checks")
     else:
         raise SystemExit("Unknown report format")
     print(f"{mode}: {total} tests completed, no skips or failures")

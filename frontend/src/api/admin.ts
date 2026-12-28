@@ -17,6 +17,9 @@ export type AdminOverview = {
   inventorySkus: number;
   paymentIssues: number;
   invoiceEmailIssues: number;
+  preparingOrders: number;
+  deliveryIssues: number;
+  missingInvoices: number;
   oldestCustomReviewHours: number;
   ordersToday: number;
   revenueTodayCents: number;
@@ -253,8 +256,10 @@ export function fetchAdminOverview() {
   return request<AdminOverview>("/api/admin/overview");
 }
 
-export function fetchAdminOrders(query = "", status = "") {
-  const params = new URLSearchParams({ query, status });
+export type OrderQueue = "ALL" | "TODAY" | "PREPARING" | "PAYMENT" | "DELIVERY" | "MISSING_INVOICE" | "EMAIL";
+
+export function fetchAdminOrders(query = "", status = "", page = 0, queue: OrderQueue = "ALL", size = 25) {
+  const params = new URLSearchParams({ query, status, page: String(page), size: String(size), queue });
   return request<AdminOrderPage>(`/api/admin/orders?${params}`);
 }
 

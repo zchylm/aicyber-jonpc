@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   downloadAdminInvoice,
   confirmAdminBankTransfer,
@@ -15,7 +15,7 @@ import {
   type AdminOrder,
   type AdminBankTransfer,
   type AdminOrderDetail,
-  type AdminOverview,
+  type OrderQueue,
   type AdminRewards,
 } from "../api/admin";
 import { authTokenKey, fetchCurrentUser, login, type AuthUser } from "../api/auth";
@@ -24,6 +24,8 @@ import BrandLockup from "../components/BrandLockup";
 import AdminInventoryWorkspace from "./AdminInventoryWorkspace";
 import AdminCustomBuildReview from "./AdminCustomBuildReview";
 import "./AdminPage.css";
+import { money, queueLabels } from "./adminFormat";
+import Overview, { AdminIcon, type Dashboard } from "./AdminOverview";
 
 type AdminView = "overview" | "orders" | "custom-build-review" | "inventory" | "rewards";
 
@@ -35,7 +37,13 @@ function AdminPage() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [view, setView] = useState<AdminView>("overview");
-  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [queue, setQueue] = useState<OrderQueue>("ALL");
+  const [page, setPage] = useState(0);
+  const [bankOnly, setBankOnly] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [unavailable, setUnavailable] = useState(false);
+  const detailRequest = useRef(0);
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [orderTotal, setOrderTotal] = useState(0);
   const [bankTransfers, setBankTransfers] = useState<AdminBankTransfer[]>([]);
@@ -56,50 +64,73 @@ function AdminPage() {
       .finally(() => setAuthReady(true));
   }, []);
 
-  const loadAdminData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [nextOverview, nextRewards] = await Promise.all([
-        fetchAdminOverview(), fetchAdminRewards(),
-      ]);
-      setOverview(nextOverview);
-      setRewards(nextRewards);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Unable to load admin data");
-    } finally {
-      setLoading(false);
-    }
+  const refreshAdminData = useCallback(async () => {
+    setRefreshKey(key => key + 1);
+    setInventoryRefreshKey(key => key + 1);
   }, []);
-
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [nextOrders, nextBankTransfers] = await Promise.all([
-        fetchAdminOrders(orderQuery, orderStatus), fetchAdminBankTransfers(),
-      ]);
-      setOrders(nextOrders.items);
-      setOrderTotal(nextOrders.total);
-      setBankTransfers(nextBankTransfers);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Unable to load orders");
-    } finally {
-      setLoading(false);
-    }
-  }, [orderQuery, orderStatus]);
-
-  useEffect(() => {
-    if (user?.role !== "ADMIN" || view !== "overview") return;
-    const loadId = window.setTimeout(() => void loadAdminData(), 0);
-    return () => window.clearTimeout(loadId);
-  }, [loadAdminData, user?.role, view]);
 
   useEffect(() => {
     if (user?.role !== "ADMIN") return;
-    const loadId = window.setTimeout(() => void loadOrders(), 250);
-    return () => window.clearTimeout(loadId);
-  }, [loadOrders, user?.role]);
+    let current = true;
+    const load = async () => {
+      setLoading(true);
+      setError(null);
+      setUnavailable(false);
+      try {
+        if (view === "overview") {
+          const [overview, orders, bank] = await Promise.all([
+            fetchAdminOverview(), fetchAdminOrders("", "", 0, "ALL", 5), fetchAdminBankTransfers(),
+          ]);
+          if (![overview.preparingOrders, overview.deliveryIssues, overview.missingInvoices,
+            overview.paymentIssues, overview.invoiceEmailIssues, overview.customReviewsNeeded].every(Number.isInteger)) {
+            throw new Error("Order checks are incomplete. Refresh after the admin API is updated.");
+          }
+          if (current) setDashboard({ overview, latest: orders.items, bank, updated: new Date() });
+        } else if (view === "orders") {
+          const [result, transfers] = await Promise.all([
+            bankOnly ? null : fetchAdminOrders(orderQuery, orderStatus, page, queue),
+            queue === "ALL" && !orderStatus ? fetchAdminBankTransfers() : [],
+          ]);
+          if (!current) return;
+          if (result && page > 0 && page * result.size >= result.total) {
+            setPage(Math.max(0, Math.ceil(result.total / result.size) - 1));
+            return;
+          }
+          setOrders(result?.items ?? []);
+          setOrderTotal(result?.total ?? 0);
+          setBankTransfers(transfers);
+        } else if (view === "rewards") {
+          const next = await fetchAdminRewards();
+          if (current) setRewards(next);
+        }
+      } catch (requestError) {
+        if (current) {
+          setUnavailable(true);
+          setError(requestError instanceof Error ? requestError.message : "Unable to load admin data");
+        }
+      } finally {
+        if (current) setLoading(false);
+      }
+    };
+    const timer = window.setTimeout(() => void load(), view === "orders" && orderQuery ? 220 : 0);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [user, view, refreshKey, page, orderQuery, orderStatus, queue, bankOnly]);
+
+  function changeView(next: AdminView, filter: OrderQueue = "ALL", status = "", bank = false) {
+    detailRequest.current++;
+    setSelectedOrder(null);
+    setQueue(filter);
+    setOrderQuery("");
+    setOrderStatus(status);
+    setPage(0);
+    setBankOnly(bank);
+    setError(null);
+    setUnavailable(false);
+    setLoading(true);
+    setRefreshKey(key => key + 1);
+    setView(next);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -118,25 +149,25 @@ function AdminPage() {
   }
 
   async function openOrder(orderId: string) {
-    setLoading(true);
+    const request = ++detailRequest.current;
     setError(null);
     try {
-      setSelectedOrder(await fetchAdminOrder(orderId));
+      const order = await fetchAdminOrder(orderId);
+      if (request === detailRequest.current) setSelectedOrder(order);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Unable to load order");
-    } finally {
-      setLoading(false);
+      if (request === detailRequest.current) setError(requestError instanceof Error ? requestError.message : "Unable to load order");
     }
   }
 
   function signOut() {
     window.localStorage.removeItem(authTokenKey);
     setUser(null);
-  }
-
-  async function refreshAdminData() {
-    await Promise.all([loadAdminData(), loadOrders()]);
-    setInventoryRefreshKey((current) => current + 1);
+    setDashboard(null);
+    setOrders([]);
+    setOrderTotal(0);
+    setBankTransfers([]);
+    setRewards(null);
+    changeView("overview");
   }
 
   if (!authReady) return <div className="admin-centred"><span className="admin-loader" />Loading admin workspace</div>;
@@ -155,9 +186,9 @@ function AdminPage() {
         <span className="admin-workspace-label">Admin workspace</span>
         <nav aria-label="Admin navigation">
           {(["overview", "orders", "custom-build-review", "inventory", "rewards"] as AdminView[]).map((item) => (
-            <button className={view === item ? "active" : ""} type="button" onClick={() => setView(item)} key={item}>
+            <button className={view === item ? "active" : ""} type="button" aria-current={view === item ? "page" : undefined} onClick={() => changeView(item)} key={item}>
               <i />{title(item)}
-              {item === "orders" && overview && overview.pendingPaymentOrders > 0 && <b>{overview.pendingPaymentOrders}</b>}
+
             </button>
           ))}
         </nav>
@@ -165,11 +196,29 @@ function AdminPage() {
       </aside>
 
       <main className="admin-main">
-        <header className="admin-topbar"><div><span>JON. PC operations</span><h1>{title(view)}</h1></div><button className="admin-refresh" type="button" onClick={() => void refreshAdminData()} disabled={loading}>{loading ? "Refreshing…" : "Refresh data"}</button></header>
+        <header className="admin-topbar">
+          <div><h1>{title(view)}</h1>{view === "overview" && <small>{dashboard && !unavailable
+            ? "Updated " + dashboard.updated.toLocaleTimeString("en-AU", { timeZone: "Australia/Melbourne", hour: "numeric", minute: "2-digit" }) + " · Melbourne"
+            : "Melbourne"}</small>}</div>
+          <button className="admin-refresh" type="button" onClick={() => void refreshAdminData()} disabled={loading}>
+            <AdminIcon name="refresh" />{loading ? "Updating…" : "Refresh"}
+          </button>
+        </header>
         {error && <div className="admin-error" role="alert">{error}</div>}
-
-        {view === "overview" && <Overview overview={overview} onNavigate={setView} />}
-        {view === "orders" && <Orders orders={orders} bankTransfers={bankTransfers} total={orderTotal} query={orderQuery} status={orderStatus} selected={selectedOrder} onQuery={setOrderQuery} onStatus={setOrderStatus} onOpen={openOrder} onClose={() => setSelectedOrder(null)} onRefresh={loadOrders} />}
+        {view === "overview" && !unavailable && (dashboard && !loading
+          ? <Overview data={dashboard} onNavigate={changeView} onOrders={(filter, status) => changeView("orders", filter, status)}
+              onBank={() => changeView("orders", "ALL", "", true)} onOpen={openOrder} />
+          : <EmptyState label="Checking orders and tasks…" />)}
+        {view === "orders" && !unavailable && <Orders orders={orders} bankTransfers={bankTransfers} total={orderTotal}
+          query={orderQuery} status={orderStatus} queue={queue} page={page} bankOnly={bankOnly} loading={loading}
+          onPage={next => { setLoading(true); setPage(next); }}
+          onQuery={value => { setLoading(true); setOrderQuery(value); setPage(0); }}
+          onStatus={value => { setLoading(true); setOrderStatus(value); setPage(0); }}
+          onReset={() => changeView("orders")} onOpen={openOrder} onRefresh={refreshAdminData} />}
+        {selectedOrder && <OrderDrawer key={selectedOrder.id} order={selectedOrder} onClose={() => {
+          setSelectedOrder(null);
+          void refreshAdminData();
+        }} />}
         {view === "custom-build-review" && <AdminCustomBuildReview refreshKey={inventoryRefreshKey} />}
         {view === "inventory" && <AdminInventoryWorkspace refreshKey={inventoryRefreshKey} />}
         {view === "rewards" && <Rewards rewards={rewards} />}
@@ -182,34 +231,40 @@ function AdminLogin({ email, password, busy, error, onEmail, onPassword, onSubmi
   return <div className="admin-login-page"><section><BrandLockup /><span className="admin-login-kicker">Admin workspace</span><h1>Operations, clearly.</h1><form onSubmit={onSubmit}><label>Email<input type="email" value={email} onChange={(event) => onEmail(event.target.value)} autoComplete="email" required /></label><label>Password<input type="password" value={password} onChange={(event) => onPassword(event.target.value)} autoComplete="current-password" required /></label>{error && <p role="alert">{error}</p>}<button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in to admin"}<span>→</span></button></form><a href="/#top">← Return to JON. PC</a></section><div className="admin-login-visual"><span>JON. PC</span><strong>ADMIN</strong><small>ORDERS / INVENTORY / REWARDS</small></div></div>;
 }
 
-function Overview({ overview, onNavigate }: { overview: AdminOverview | null; onNavigate: (view: AdminView) => void }) {
-  if (!overview) return <EmptyState label="Loading overview" />;
-  const orderIssues = overview.paymentIssues + overview.invoiceEmailIssues;
-  const actions: Array<{ label: string; value: number; detail: string; target: AdminView; link: string }> = [];
-  if (orderIssues) actions.push({ label: "Orders need attention", value: orderIssues, detail: `${overview.paymentIssues} payment · ${overview.invoiceEmailIssues} invoice email`, target: "orders", link: "Review orders" });
-  if (overview.customReviewsNeeded) actions.push({ label: "Builds waiting for review", value: overview.customReviewsNeeded, detail: overview.oldestCustomReviewHours ? `Oldest waiting ${duration(overview.oldestCustomReviewHours)}` : "New custom requests", target: "custom-build-review", link: "Open review" });
-  if (overview.inventoryAlerts.length) actions.push({ label: "Inventory needs attention", value: overview.inventoryAlerts.length, detail: overview.inventoryAlerts[0] ? `${overview.inventoryAlerts[0].name} needs attention` : "Stock is at or below reorder level", target: "inventory", link: "Open inventory" });
-  const today = [
-    ["Orders", String(overview.ordersToday)], ["Sales", money(overview.revenueTodayCents)],
-    ["Founder savings applied", money(overview.rewardsAllocatedTodayCents)],
-    ["Custom builds", String(overview.customRequestsToday)],
-  ];
-  return <><section className="admin-section-heading admin-overview-heading"><span>JON. PC / Operations</span><h2>{greeting()}.</h2><p>Here’s what needs your attention.</p></section>
-    <section className="admin-overview-block"><div className="admin-overview-title"><span>Action required</span><small>{actions.length ? `${actions.length} areas need attention` : "No outstanding exceptions"}</small></div>{actions.length ? <div className="admin-action-grid">{actions.map((action) => <button type="button" onClick={() => onNavigate(action.target)} key={action.label}><strong>{action.value}</strong><div><span>{action.label}</span><small>{action.detail}</small><b>{action.link} →</b></div></button>)}</div> : <div className="admin-all-clear"><i />You’re all caught up.<small>New exceptions and reviews will appear here.</small></div>}</section>
-    <section className="admin-overview-block"><div className="admin-overview-title"><span>Today</span><small>Melbourne time</small></div><div className="admin-today-grid">{today.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div></section>
-    <div className="admin-overview-lower"><section className="admin-overview-block"><div className="admin-overview-title"><span>Recent activity</span><small>Latest across JON. PC</small></div>{overview.recentActivity.length ? <ol className="admin-activity-feed">{overview.recentActivity.map((item, index) => <li key={`${item.occurredAt}-${index}`}><time>{activityTime(item.occurredAt)}</time><i className={item.type.toLowerCase()} /><div><strong>{item.title}</strong><small>{item.detail}</small></div>{item.amountCents != null && <b>{money(item.amountCents)}</b>}</li>)}</ol> : <div className="admin-overview-empty">Activity will appear as orders and requests arrive.</div>}</section>
-      <section className="admin-overview-block"><div className="admin-overview-title"><span>Inventory watch</span><small>{overview.inventoryAlerts.length ? "Low stock and sold out" : "No current alerts"}</small></div>{overview.inventoryAlerts.length ? <div className="admin-inventory-watch">{overview.inventoryAlerts.map((item) => <button type="button" onClick={() => onNavigate("inventory")} key={`${item.itemType}-${item.sku}`}><div><strong>{item.name}</strong><small>{item.itemType === "SYSTEM" ? "Whole system" : item.sku}</small></div><span>{item.availableQuantity === 0 ? "Sold out" : item.availableQuantity}<small>{item.availableQuantity === 0 ? item.sku : "available"}</small></span></button>)}</div> : <div className="admin-overview-empty">Stock alerts will appear here.</div>}</section></div></>;
-}
-
-function greeting() {
-  const hour = Number(new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", hour: "2-digit", hour12: false }).format(new Date()));
-  return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-}
-function duration(hours: number) { return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`; }
-function activityTime(value: string) { return new Date(value).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }); }
-
-function Orders({ orders, bankTransfers, total, query, status, selected, onQuery, onStatus, onOpen, onClose, onRefresh }: { orders: AdminOrder[]; bankTransfers: AdminBankTransfer[]; total: number; query: string; status: string; selected: AdminOrderDetail | null; onQuery: (value: string) => void; onStatus: (value: string) => void; onOpen: (id: string) => void; onClose: () => void; onRefresh: () => Promise<void> }) {
-  return <><section className="admin-section-heading compact"><span>{total} orders</span><h2>Find any order.</h2></section><BankTransferReview items={bankTransfers} onOpen={onOpen} onRefresh={onRefresh} /><div className="admin-filters"><label><span>Search</span><input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="Order, invoice, payment, customer ID or email" /></label><label><span>Status</span><select value={status} onChange={(event) => onStatus(event.target.value)}><option value="">All statuses</option><option>PENDING_PAYMENT</option><option>PAID</option><option>CANCELLED</option><option>REFUNDED</option></select></label></div><div className="admin-table-wrap"><table><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Payment</th><th>Founder discount</th><th>Created</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id} onClick={() => onOpen(order.id)}><td><strong>{order.orderReference}</strong><Status value={order.status} />{order.invoiceNumber && <small>{order.invoiceNumber}</small>}</td><td>{order.customerName}<small>{order.customerReference}</small><small>{order.customerEmail}</small></td><td>{money(order.amountCents)}</td><td><Status value={order.paymentStatus ?? "NOT STARTED"} /><small>{order.paymentReference}</small></td><td><Status value={order.rewardStatus === "PROCESSING" ? "RESERVED" : order.rewardStatus === "PAID" ? "APPLIED" : "NONE"} /></td><td>{date(order.createdAt)}<small>View details →</small></td></tr>)}</tbody></table>{orders.length === 0 && <EmptyState label="No matching orders" />}</div>{selected && <OrderDrawer order={selected} onClose={onClose} />}</>;
+function Orders({ orders, bankTransfers, total, query, status, queue, page, bankOnly, loading, onQuery, onStatus, onPage, onOpen, onReset, onRefresh }: {
+  orders: AdminOrder[]; bankTransfers: AdminBankTransfer[]; total: number; query: string; status: string;
+  queue: OrderQueue; page: number; bankOnly: boolean; loading: boolean;
+  onQuery: (value: string) => void; onStatus: (value: string) => void; onPage: (page: number) => void;
+  onOpen: (id: string) => void; onReset: () => void; onRefresh: () => Promise<void>;
+}) {
+  const pages = Math.ceil(total / 25);
+  return <>
+    <div className="ops-filter-head">
+      <h2>{bankOnly ? "Bank transfers" : queueLabels[queue]}</h2>
+      {(bankOnly || queue !== "ALL" || status || query) && <button type="button" onClick={onReset}>View all orders</button>}
+    </div>
+    {queue === "PAYMENT" && <p className="ops-context">Check failed attempts, Stripe payments processing for over 30 minutes and payments awaiting reconciliation.</p>}
+    {!loading && (bankOnly || (queue === "ALL" && !query && !status && bankTransfers.length > 0)) &&
+      <BankTransferReview items={bankTransfers} onOpen={onOpen} onRefresh={onRefresh} />}
+    {!bankOnly && <>
+      <div className="admin-filters">
+        <label>Search<input value={query} onChange={event => onQuery(event.target.value)} placeholder="Order, invoice, payment or customer" /></label>
+        <label>Status<select value={status} onChange={event => onStatus(event.target.value)}>
+          <option value="">All statuses</option><option>PENDING_PAYMENT</option><option>PAID</option>
+          <option>REWARD_ELIGIBLE</option><option>CANCELLED</option><option>REFUNDED</option>
+        </select></label>
+      </div>
+      {!loading && <><div className="admin-table-wrap"><table><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Payment</th><th>Founder discount</th><th>Created</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id} onClick={() => onOpen(order.id)}><td><button className="ops-order-link" type="button" onClick={event => { event.stopPropagation(); onOpen(order.id); }}>{order.orderReference}</button><Status value={order.status} />{order.invoiceNumber && <small>{order.invoiceNumber}</small>}</td><td>{order.customerName}<small>{order.customerReference}</small><small>{order.customerEmail}</small></td><td>{money(order.amountCents)}</td><td><Status value={order.paymentStatus ?? "NOT STARTED"} /><small>{order.paymentReference}</small></td><td><Status value={order.rewardStatus === "PROCESSING" ? "RESERVED" : order.rewardStatus === "PAID" ? "APPLIED" : "NONE"} /></td><td>{date(order.createdAt)}<small>View details →</small></td></tr>)}</tbody></table>
+        {!orders.length && <EmptyState label="No matching orders" />}</div>
+        <div className="ops-pager"><span>{total} {total === 1 ? "order" : "orders"}</span>
+          {pages > 1 && <><button type="button" disabled={!page} onClick={() => onPage(page - 1)}>Previous</button>
+            <span>{page + 1} / {pages}</span>
+            <button type="button" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>Next</button></>}
+        </div>
+      </>}
+    </>}
+    {loading && <EmptyState label="Loading orders…" />}
+  </>;
 }
 
 function BankTransferReview({ items, onOpen, onRefresh }: { items: AdminBankTransfer[]; onOpen: (id: string) => void; onRefresh: () => Promise<void> }) {
@@ -261,11 +316,11 @@ function OrderDrawer({ order, onClose }: { order: AdminOrderDetail; onClose: () 
     ["cpuId", "Processor"], ["gpuId", "Graphics"], ["memoryId", "Memory"], ["storageId", "Storage"],
     ["motherboardId", "Motherboard"], ["psuId", "Power supply"], ["caseId", "Case"], ["coolingId", "Cooling"],
   ] as const;
-  return <div className="admin-drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><aside className="admin-drawer" aria-label={`Order ${order.orderReference}`}><button className="admin-drawer-close" type="button" onClick={onClose}>×</button><span>Order detail</span><h2>{order.orderReference}</h2><div className="admin-detail-grid"><div><small>Customer</small><strong>{order.customerName}</strong><p>{order.customerReference}</p><p>{order.customerEmail}</p></div><div><small>Total incl. GST</small><strong>{money(order.amountCents)}</strong><Status value={order.status} /></div></div>
+  return <div className="admin-drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><aside className="admin-drawer" aria-label={`Order ${order.orderReference}`}><button className="admin-drawer-close" aria-label="Close order" type="button" onClick={onClose}>×</button><span>Order detail</span><h2>{order.orderReference}</h2><div className="admin-detail-grid"><div><small>Customer</small><strong>{order.customerName}</strong><p>{order.customerReference}</p><p>{order.customerEmail}</p></div><div><small>Total incl. GST</small><strong>{money(order.amountCents)}</strong><Status value={order.status} /></div></div>
     <DetailSection title={order.systems.length ? "Systems" : featured ? "Featured system" : "Selected configuration"}><dl><div><dt>Build request</dt><dd>{order.buildRequestReference ?? "—"}</dd></div>{order.systems.length ? order.systems.map((system) => <div key={system.sku}><dt>{system.quantity} × {system.sku}</dt><dd>{system.name} · {money(system.lineTotalCents)}</dd></div>) : featured ? <><div><dt>System</dt><dd>{String(answers.systemName ?? answers.systemSku)}</dd></div><div><dt>SKU</dt><dd>{String(answers.systemSku)}</dd></div>{featuredSpecs.filter((key) => answers[key]).map((key) => <div key={key}><dt>{key}</dt><dd>{String(answers[key])}</dd></div>)}</> : <>{customSpecs.filter(([key]) => order.configuration[key]).map(([key, label]) => { const id = String(order.configuration[key]); const name = catalog?.options[key.replace(/Id$/, "")]?.find((option) => option.id === id)?.label ?? id; return <div key={key}><dt>{label}</dt><dd>{name}</dd></div>; })}{Object.entries(answers).filter(([key, value]) => typeof value === "string" && value && key !== "cartCheckout").map(([key, value]) => <div key={key}><dt>{formatLabel(key)}</dt><dd>{String(value)}</dd></div>)}{!order.buildRequestReference && <p className="admin-muted">No product configuration is attached to this order.</p>}</>}</dl></DetailSection>
     <DetailSection title="Delivery details">{order.delivery ? <div className="admin-delivery-card"><small>{order.delivery.deliveryMethod === "PICKUP" ? "West Melbourne pickup" : "Melbourne delivery"}</small><strong>{order.delivery.recipientName}</strong><a href={`tel:${order.delivery.phone}`}>{order.delivery.phone}</a><address>{order.delivery.addressLine1}{order.delivery.addressLine2 && <><br />{order.delivery.addressLine2}</>}<br />{order.delivery.suburb} {order.delivery.state} {order.delivery.postcode}<br />Australia</address></div> : <p className="admin-delivery-missing">No delivery address is recorded for this order. Do not dispatch until the details are confirmed.</p>}</DetailSection>
     {order.fulfilment && <DetailSection title="Fulfilment"><AdminFulfilmentPanel order={order} /></DetailSection>}
-    <DetailSection title="Payments">{order.payments.length === 0 ? <p className="admin-muted">No payment attempts.</p> : order.payments.map((payment) => <article className="admin-payment-row" key={payment.id}><div><strong>{payment.paymentReference}</strong><small>{payment.provider} / {date(payment.createdAt)}</small>{payment.bankReceivedAt && <small>ANZ received {dateTime(payment.bankReceivedAt)}</small>}</div><div><b>{money(payment.amountCents)}</b><Status value={payment.status} /></div></article>)}</DetailSection><DetailSection title="Tax invoice">{order.invoice ? <AdminInvoicePanel invoice={order.invoice} /> : <p className="admin-muted">No tax invoice issued.</p>}</DetailSection><DetailSection title="Founder discount">{order.reward ? <div className="admin-reward-detail"><strong>Monthly place #{String(order.reward.founderNumber).padStart(2, "0")}</strong><Status value={order.reward.status} /><div><span>{order.reward.rateBasisPoints / 100}% off</span><span>{money(order.reward.cashbackAmountCents)} saved</span></div></div> : <p className="admin-muted">No Founder discount for this order.</p>}</DetailSection><DetailSection title="Timeline"><ol className="admin-timeline"><li><i /><div><strong>Order created</strong><span>{dateTime(order.createdAt)}</span></div></li>{order.paidAt && <li><i /><div><strong>Payment confirmed</strong><span>{dateTime(order.paidAt)}</span></div></li>}{order.invoice && <li><i /><div><strong>Tax invoice issued</strong><span>{dateTime(order.invoice.issuedAt)}</span></div></li>}{order.reward?.paidAt && <li><i /><div><strong>Founder discount applied</strong><span>{dateTime(order.reward.paidAt)}</span></div></li>}</ol></DetailSection></aside></div>;
+    <DetailSection title="Payments">{order.payments.length === 0 ? <p className="admin-muted">No payment attempts.</p> : order.payments.map((payment) => <article className="admin-payment-row" key={payment.id}><div><strong>{payment.paymentReference}</strong><small>{payment.provider} / {date(payment.createdAt)}</small>{payment.providerPaymentId && <small>{payment.providerPaymentId}</small>}{payment.failureReason && <small>{payment.failureReason}</small>}{payment.bankReceivedAt && <small>ANZ received {dateTime(payment.bankReceivedAt)}</small>}</div><div><b>{money(payment.amountCents)}</b><Status value={payment.status} /></div></article>)}</DetailSection><DetailSection title="Tax invoice">{order.invoice ? <AdminInvoicePanel invoice={order.invoice} /> : <p className="admin-muted">No tax invoice issued.</p>}</DetailSection><DetailSection title="Founder discount">{order.reward ? <div className="admin-reward-detail"><strong>Monthly place #{String(order.reward.founderNumber).padStart(2, "0")}</strong><Status value={order.reward.status} /><div><span>{order.reward.rateBasisPoints / 100}% off</span><span>{money(order.reward.cashbackAmountCents)} saved</span></div></div> : <p className="admin-muted">No Founder discount for this order.</p>}</DetailSection><DetailSection title="Timeline"><ol className="admin-timeline"><li><i /><div><strong>Order created</strong><span>{dateTime(order.createdAt)}</span></div></li>{order.paidAt && <li><i /><div><strong>Payment confirmed</strong><span>{dateTime(order.paidAt)}</span></div></li>}{order.invoice && <li><i /><div><strong>Tax invoice issued</strong><span>{dateTime(order.invoice.issuedAt)}</span></div></li>}{order.reward?.paidAt && <li><i /><div><strong>Founder discount applied</strong><span>{dateTime(order.reward.paidAt)}</span></div></li>}</ol></DetailSection></aside></div>;
 }
 
 function AdminFulfilmentPanel({ order }: { order: AdminOrderDetail }) {
@@ -317,16 +372,16 @@ function AdminInvoicePanel({ invoice }: { invoice: NonNullable<AdminOrderDetail[
     finally { setBusy(null); }
   }
 
-  return <div className="admin-invoice-card"><div className="admin-invoice-heading"><div><strong>{invoice.invoiceNumber}</strong><small>{date(invoice.issuedAt)}</small></div><Status value={invoice.status} /></div><div className="admin-invoice-values"><span>Subtotal<strong>{moneyExact(invoice.subtotalExGstCents)}</strong></span><span>GST<strong>{moneyExact(invoice.gstCents)}</strong></span><span>Total<strong>{moneyExact(invoice.totalCents)}</strong></span></div><div className="admin-invoice-actions"><span>Email <Status value={deliveryStatus} /></span><button type="button" onClick={download} disabled={busy !== null}>{busy === "download" ? "Preparing…" : "Download PDF ↓"}</button><button type="button" onClick={resend} disabled={busy !== null}>{busy === "resend" ? "Sending…" : "Resend email →"}</button></div>{actionError && <p className="admin-inline-error" role="alert">{actionError}</p>}</div>;
+  return <div className="admin-invoice-card"><div className="admin-invoice-heading"><div><strong>{invoice.invoiceNumber}</strong><small>{date(invoice.issuedAt)}</small></div><Status value={invoice.status} /></div><div className="admin-invoice-values"><span>Subtotal<strong>{money(invoice.subtotalExGstCents)}</strong></span><span>GST<strong>{money(invoice.gstCents)}</strong></span><span>Total<strong>{money(invoice.totalCents)}</strong></span></div><div className="admin-invoice-actions"><span>Email <Status value={deliveryStatus} /></span><button type="button" onClick={download} disabled={busy !== null}>{busy === "download" ? "Preparing…" : "Download PDF ↓"}</button><button type="button" onClick={resend} disabled={busy !== null}>{busy === "resend" ? "Sending…" : "Resend email →"}</button></div>{actionError && <p className="admin-inline-error" role="alert">{actionError}</p>}</div>;
 }
 
 function Rewards({ rewards }: { rewards: AdminRewards | null }) {
   if (!rewards) return <EmptyState label="Loading rewards" />;
-  return <><section className="admin-section-heading compact"><span>Founder 5% discount</span><h2>Monthly discount places.</h2></section><div className="admin-kpi-grid"><article><span>Places this month</span><strong>{rewards.campaign.confirmedPositions} / {rewards.campaign.maxPositions}</strong></article><article><span>Customer savings</span><strong>{moneyExact(rewards.campaign.committedCents)}</strong></article><article><span>Applied</span><strong>{moneyExact(rewards.campaign.paidCents)}</strong></article><article><span>Places remaining</span><strong>{rewards.campaign.availablePositions}</strong></article></div><p className="admin-reward-note">Places are reserved before payment and the discount is applied automatically when payment succeeds.</p><div className="admin-table-wrap"><RewardTable rewards={rewards} /></div></>;
+  return <><section className="admin-section-heading compact"><span>Founder 5% discount</span><h2>Monthly discount places.</h2></section><div className="admin-kpi-grid"><article><span>Places this month</span><strong>{rewards.campaign.confirmedPositions} / {rewards.campaign.maxPositions}</strong></article><article><span>Customer savings</span><strong>{money(rewards.campaign.committedCents)}</strong></article><article><span>Applied</span><strong>{money(rewards.campaign.paidCents)}</strong></article><article><span>Places remaining</span><strong>{rewards.campaign.availablePositions}</strong></article></div><p className="admin-reward-note">Places are reserved before payment and the discount is applied automatically when payment succeeds.</p><div className="admin-table-wrap"><RewardTable rewards={rewards} /></div></>;
 }
 
 function RewardTable({ rewards }: { rewards: AdminRewards }) {
-  return <table><thead><tr><th>Monthly place</th><th>Order</th><th>Customer</th><th>Offer</th><th>Saved</th><th>Status</th></tr></thead><tbody>{rewards.commitments.map((item) => <tr key={item.id}><td><strong>#{String(item.founderNumber).padStart(2, "0")}</strong><small>{item.tierName}</small></td><td>{item.orderReference}<small>{money(item.purchaseAmountCents)}</small></td><td>{item.customerEmail}</td><td>{item.rateBasisPoints / 100}% off</td><td><strong>{moneyExact(item.cashbackAmountCents)}</strong></td><td><Status value={item.status === "PROCESSING" ? "RESERVED" : item.status === "PAID" ? "APPLIED" : "RELEASED"} />{item.paidAt && <small>{date(item.paidAt)}</small>}</td></tr>)}</tbody></table>;
+  return <table><thead><tr><th>Monthly place</th><th>Order</th><th>Customer</th><th>Offer</th><th>Saved</th><th>Status</th></tr></thead><tbody>{rewards.commitments.map((item) => <tr key={item.id}><td><strong>#{String(item.founderNumber).padStart(2, "0")}</strong><small>{item.tierName}</small></td><td>{item.orderReference}<small>{money(item.purchaseAmountCents)}</small></td><td>{item.customerEmail}</td><td>{item.rateBasisPoints / 100}% off</td><td><strong>{money(item.cashbackAmountCents)}</strong></td><td><Status value={item.status === "PROCESSING" ? "RESERVED" : item.status === "PAID" ? "APPLIED" : "RELEASED"} />{item.paidAt && <small>{date(item.paidAt)}</small>}</td></tr>)}</tbody></table>;
 }
 
 function DetailSection({ title: sectionTitle, children }: { title: string; children: React.ReactNode }) { return <section className="admin-detail-section"><h3>{sectionTitle}</h3>{children}</section>; }
@@ -334,8 +389,6 @@ function Status({ value }: { value: string }) { const state = value.toLowerCase(
 function EmptyState({ label }: { label: string }) { return <div className="admin-empty">{label}</div>; }
 function title(value: string) { return value === "custom-build-review" ? "Custom Build Review" : value === "rewards" ? "Founder Discount" : value.charAt(0).toUpperCase() + value.slice(1); }
 function initials(value: string) { return value.split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join(""); }
-function money(cents: number) { return new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }).format(cents / 100); }
-function moneyExact(cents: number) { return new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cents / 100); }
 function date(value: string) { return new Intl.DateTimeFormat("en-AU", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(value)); }
 function dateTime(value: string) { return new Intl.DateTimeFormat("en-AU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value)); }
 function formatLabel(value: string) { return value.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase()); }
