@@ -1,6 +1,7 @@
 package com.aicyber.backend.admin.controller;
 
 import com.aicyber.backend.admin.dto.AdminOrderDetailResponse;
+import com.aicyber.backend.admin.dto.AdminOrderQueue;
 import com.aicyber.backend.admin.dto.AdminInvoiceActionResponse;
 import com.aicyber.backend.admin.dto.AdminOrderSummaryResponse;
 import com.aicyber.backend.admin.dto.AdminOverviewResponse;
@@ -77,9 +78,10 @@ public class AdminController {
             @RequestParam(defaultValue = "") String query,
             @RequestParam(defaultValue = "") String status,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(defaultValue = "ALL") AdminOrderQueue queue
     ) {
-        return orderService.search(query, status, page, size);
+        return orderService.search(query, status, page, size, queue);
     }
 
     @GetMapping("/orders/{orderId}")

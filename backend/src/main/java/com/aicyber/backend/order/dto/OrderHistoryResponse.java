@@ -30,6 +30,7 @@ public record OrderHistoryResponse(
         String quoteNote,
         OrderFulfilmentResponse fulfilment,
         RewardEntryResponse reward,
-        List<OrderSystemItemResponse> items
+        List<OrderSystemItemResponse> items,
+        OrderReservationResponse reservations
 ) {
 }

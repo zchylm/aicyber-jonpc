@@ -104,6 +104,35 @@ class AdminInvoiceIntegrationTest {
         assertCount(1, "SELECT COUNT(*) FROM admin_audit_events WHERE entity_id = ? AND action = 'INVOICE_RESENT'", paid.invoiceId());
     }
 
+    @Test
+    void bouncedInvoiceIsVisibleUntilTheNextAttempt() throws Exception {
+        Identity buyer = createUser("CUSTOMER", "Example Buyer");
+        Identity admin = createUser("ADMIN", "Example Admin");
+        var checkout = paymentWorkflow.create(buyer.id(), createBuildRequest(buyer.id()), "admin-mail");
+        var paid = paymentWorkflow.complete(buyer.id(), checkout.paymentId(), "SUCCEEDED");
+        String auth = "Bearer " + admin.token();
+        jdbcTemplate.update("""
+                INSERT INTO transactional_email_outbox
+                    (id, message_type, recipient_email, subject, aggregate_type, aggregate_id, idempotency_key, status)
+                SELECT gen_random_uuid(), 'TAX_INVOICE', a.recipient_email, 'Test', 'SALES_INVOICE', a.invoice_id,
+                       'invoice-delivery:' || a.id::text, 'BOUNCED'
+                FROM invoice_delivery_attempts a WHERE invoice_id = ?
+                ON CONFLICT (idempotency_key) DO UPDATE SET status = 'BOUNCED'
+                """, paid.invoiceId());
+        mockMvc.perform(get("/api/admin/orders").param("queue", "EMAIL").param("query", paid.invoiceNumber())
+                        .header(HttpHeaders.AUTHORIZATION, auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+        mockMvc.perform(get("/api/admin/orders/{orderId}", paid.orderId()).header(HttpHeaders.AUTHORIZATION, auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.invoice.deliveryStatus").value("BOUNCED"));
+        jdbcTemplate.update("""
+                INSERT INTO invoice_delivery_attempts (id, invoice_id, recipient_email, created_at)
+                VALUES (gen_random_uuid(), ?, 'buyer@example.invalid', CURRENT_TIMESTAMP + INTERVAL '1 minute')
+                """, paid.invoiceId());
+        mockMvc.perform(get("/api/admin/orders").param("queue", "EMAIL").param("query", paid.invoiceNumber())
+                        .header(HttpHeaders.AUTHORIZATION, auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+    }
+
     private Identity createUser(String role, String displayName) {
         UUID id = UUID.randomUUID();
         String email = id + "@example.com";

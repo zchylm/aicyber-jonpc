@@ -9,6 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import com.aicyber.backend.invoice.model.InvoiceLine;
 
 @Component
 public class EmailTemplateFactory {
@@ -46,19 +50,19 @@ public class EmailTemplateFactory {
         );
     }
 
-    public EmailContent buildReceived(String displayName, String reference) {
+    public EmailContent buildReceived(String displayName, String reference, Map<String, String> parts) {
         String intro = "Hi " + safeName(displayName) + ", we have received custom build " + reference
                 + ". A JON. PC specialist will review compatibility, availability and final pricing.";
         return action("We received your JON. PC build " + reference, "Build received", intro,
-                "View my orders", accountUrl, "We will email you again when your quote is ready.");
+                "View my orders", orderUrl(reference), "We will email you again when your quote is ready.", parts);
     }
 
     public EmailContent quoteReady(String displayName, String reference, long totalCents, OffsetDateTime validUntil) {
-        String expiry = validUntil == null ? "" : " It is valid until " + DATE.format(validUntil) + ".";
+        String expiry = validUntil == null ? "" : " It is valid until " + DATE.format(validUntil.atZoneSameInstant(java.time.ZoneId.of("Australia/Melbourne"))) + ".";
         String intro = "Hi " + safeName(displayName) + ", your reviewed quote for " + reference + " is ready. "
                 + "The confirmed total is " + money(totalCents) + "." + expiry;
         return action("Your JON. PC quote is ready", "Quote ready", intro,
-                "Review quote", accountUrl, "Sign in to review and accept the quote before payment.");
+                "Review quote", orderUrl(reference), "Sign in to review and accept the quote before payment.");
     }
 
     public EmailContent orderDispatched(String displayName, String orderReference, String carrier, String trackingNumber) {
@@ -91,18 +95,41 @@ public class EmailTemplateFactory {
     public EmailContent invoice(String displayName, String invoiceNumber, String orderReference,
                                 String productName, long amountPaidCents, Integer founderNumber,
                                 String founderTierName, Long cashbackAmountCents) {
+        return invoice(displayName, invoiceNumber, orderReference, List.of(), productName, amountPaidCents, cashbackAmountCents);
+    }
+
+    public EmailContent invoice(String displayName, String invoiceNumber, String orderReference,
+                                List<InvoiceLine> lines, String fallbackName, long amountPaidCents, Long cashbackAmountCents) {
+        StringBuilder items = new StringBuilder();
+        StringBuilder rows = new StringBuilder();
+        for (var line : lines) {
+            // The existing savings block shows this adjustment once.
+            if ("FOUNDER-5-OFF".equals(line.sku()) && cashbackAmountCents != null
+                    && cashbackAmountCents > 0 && line.lineTotalCents() == -cashbackAmountCents) continue;
+            String label = safeProductName(line.description());
+            if (!"DELIVERY-MEL-METRO".equals(line.sku())) {
+                label = line.quantity() + " × " + label;
+                if (line.sku() != null && !line.sku().isBlank()) label += " · " + line.sku();
+            }
+            items.append(label).append(": ").append(money(line.lineTotalCents())).append("\n");
+            rows.append(detailRow(label, money(line.lineTotalCents()), true));
+        }
+        if (items.isEmpty()) {
+            items.append("Your JON.PC: ").append(safeProductName(fallbackName)).append("\n");
+            rows.append(detailRow("Your JON.PC", safeProductName(fallbackName), true));
+        }
         String founderLabel = "Founder 5% discount";
         String rewardText = cashbackAmountCents != null && cashbackAmountCents > 0
                 ? founderLabel + " applied: you saved " + money(cashbackAmountCents) + "."
                 : "Your paid tax invoice is attached for your records.";
         String text = "Your JON.PC is confirmed\n\n"
                 + "Hi " + safeName(displayName) + ", your payment is complete and your tax invoice is attached.\n\n"
-                + "Your JON.PC: " + safeProductName(productName) + "\n"
+                + items
                 + "Order: " + orderReference + "\n"
                 + "Amount paid (GST included): " + money(amountPaidCents) + "\n"
                 + "Tax invoice: " + invoiceNumber + " (attached)\n\n"
                 + rewardText + "\n\n"
-                + "View my order: " + accountUrl + "\n"
+                + "View my order: " + orderUrl(orderReference) + "\n"
                 + "We’ll keep you updated as your order progresses.\n"
                 + "Questions? Reply to this email or contact " + supportEmail + ".";
 
@@ -118,27 +145,46 @@ public class EmailTemplateFactory {
                 + "<h1 style=\"margin:18px 0 10px;font-size:32px;line-height:1.12;letter-spacing:-.03em\">Your JON.PC is confirmed.</h1>"
                 + "<p style=\"margin:0 0 24px;color:#52615e;font-size:16px;line-height:1.55\">Thanks, " + escape(safeName(displayName)) + ". Your payment is complete and your tax invoice is attached.</p>"
                 + "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border-collapse:collapse;background:#f5f7f6\">"
-                + detailRow("Your JON.PC", safeProductName(productName), true)
+                + rows
                 + detailRow("Order", orderReference, true)
                 + detailRow("Amount paid · GST included", money(amountPaidCents), true)
                 + detailRow("Tax invoice", invoiceNumber + " · PDF attached", false)
                 + "</table>"
                 + reward
-                + "<a href=\"" + escape(accountUrl) + "\" style=\"display:inline-block;margin-top:24px;background:#0b1513;color:#fff;padding:14px 20px;text-decoration:none;font-size:14px;font-weight:700\">View my order&nbsp;&nbsp;→</a>"
+                + "<a href=\"" + escape(orderUrl(orderReference)) + "\" style=\"display:inline-block;margin-top:24px;background:#0b1513;color:#fff;padding:14px 20px;text-decoration:none;font-size:14px;font-weight:700\">View my order&nbsp;&nbsp;→</a>"
                 + "<p style=\"margin:18px 0 0;color:#71807d;font-size:12px;line-height:1.5\">We’ll keep you updated as your order progresses.</p>";
         return new EmailContent("Your JON.PC is confirmed · " + invoiceNumber, text, invoiceWrapper(body));
     }
 
-    public EmailContent operationsBuildReceived(String reference, String customerName) {
+    public EmailContent operationsBuildReceived(String reference, String customerName, Map<String, String> parts) {
         return simple("Custom build awaiting review: " + reference, "New custom build",
                 reference + " was submitted by " + safeName(customerName) + ".",
-                "Open JON. PC Operations to review the configuration and prepare a final quote.");
+                "Open JON. PC Operations to review the configuration and prepare a final quote.", parts);
+    }
+
+    private String partsText(Map<String, String> parts) {
+        if (parts.isEmpty()) return "";
+        return "\n\nRequested configuration\n" + parts.entrySet().stream()
+                .map(part -> part.getKey() + ": " + part.getValue()).collect(Collectors.joining("\n"));
+    }
+
+    private String partsHtml(Map<String, String> parts) {
+        if (parts.isEmpty()) return "";
+        return "<table role=\"presentation\" width=\"100%\" style=\"margin-bottom:20px;border-collapse:collapse;background:#f5f7f6\">"
+                + "<caption style=\"text-align:left;padding-bottom:8px;font-weight:700\">Requested configuration</caption>"
+                + parts.entrySet().stream().map(part -> detailRow(part.getKey(), part.getValue(), true)).collect(Collectors.joining())
+                + "</table>";
     }
 
     private EmailContent action(String subject, String heading, String intro, String action, String url, String footer) {
-        String text = heading + "\n\n" + intro + "\n\n" + action + ": " + url + "\n\n" + footer;
+        return action(subject, heading, intro, action, url, footer, Map.of());
+    }
+
+    private EmailContent action(String subject, String heading, String intro, String action, String url, String footer,
+                                Map<String, String> parts) {
+        String text = heading + "\n\n" + intro + partsText(parts) + "\n\n" + action + ": " + url + "\n\n" + footer;
         String body = "<h1 style=\"margin:0 0 20px;font-size:30px;line-height:1.15\">" + escape(heading) + "</h1>"
-                + "<p style=\"margin:0 0 24px;color:#40504d;line-height:1.6\">" + escape(intro) + "</p>"
+                + "<p style=\"margin:0 0 24px;color:#40504d;line-height:1.6\">" + escape(intro) + "</p>" + partsHtml(parts)
                 + "<a href=\"" + escape(url) + "\" style=\"display:inline-block;background:#bdf278;color:#07100e;"
                 + "padding:14px 20px;text-decoration:none;font-weight:700\">" + escape(action) + "</a>"
                 + "<p style=\"margin:24px 0 0;color:#71807d;font-size:13px;line-height:1.5\">" + escape(footer) + "</p>";
@@ -152,16 +198,16 @@ public class EmailTemplateFactory {
                 + "<p style=\"margin:0 0 24px;color:#40504d;line-height:1.6\">" + escape(intro) + "</p>"
                 + "<a href=\"" + escape(url) + "\" style=\"display:inline-block;background:#bdf278;color:#07100e;"
                 + "padding:14px 20px;text-decoration:none;font-weight:700\">" + escape(action) + "</a>"
-                + "<p style=\"margin:20px 0 7px;color:#71807d;font-size:12px;line-height:1.5\">If your email app blocks a local test link, copy and paste this address into the browser running JON. PC:</p>"
+                + "<p style=\"margin:20px 0 7px;color:#71807d;font-size:12px;line-height:1.5\">If the button doesn’t work, copy this link into your browser.</p>"
                 + "<div style=\"padding:11px 12px;background:#f3f6f4;color:#40504d;font-size:11px;line-height:1.5;word-break:break-all\">" + escape(url) + "</div>"
                 + "<p style=\"margin:20px 0 0;color:#71807d;font-size:13px;line-height:1.5\">" + escape(footer) + "</p>";
         return new EmailContent(subject, text, wrapper(body));
     }
 
-    private EmailContent simple(String subject, String heading, String intro, String footer) {
-        String text = heading + "\n\n" + intro + "\n\n" + footer;
+    private EmailContent simple(String subject, String heading, String intro, String footer, Map<String, String> parts) {
+        String text = heading + "\n\n" + intro + partsText(parts) + "\n\n" + footer;
         String body = "<h1 style=\"margin:0 0 20px;font-size:30px;line-height:1.15\">" + escape(heading) + "</h1>"
-                + "<p style=\"margin:0 0 18px;color:#40504d;line-height:1.6\">" + escape(intro) + "</p>"
+                + "<p style=\"margin:0 0 18px;color:#40504d;line-height:1.6\">" + escape(intro) + "</p>" + partsHtml(parts)
                 + "<p style=\"margin:0;color:#71807d;font-size:13px;line-height:1.5\">" + escape(footer) + "</p>";
         return new EmailContent(subject, text, wrapper(body));
     }

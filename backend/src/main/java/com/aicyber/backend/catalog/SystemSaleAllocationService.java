@@ -89,7 +89,7 @@ public class SystemSaleAllocationService {
                 SELECT i.system_build_id, i.name_snapshot, i.unit_price_cents, i.quantity
                 FROM sales_orders o
                 JOIN build_request_system_items i ON i.build_request_id = o.build_request_id
-                WHERE o.id = ? ORDER BY i.created_at, i.id
+                WHERE o.id = ? ORDER BY i.system_build_id
                 """, (rs, row) -> new CartOrderItem(
                 rs.getObject("system_build_id", UUID.class), rs.getString("name_snapshot"),
                 rs.getLong("unit_price_cents"), rs.getInt("quantity")

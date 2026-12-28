@@ -32,8 +32,8 @@ class ReleaseTests(TestCase):
 
     def test_incomplete_browser_results(self):
         report = self.work / 'ui.json'
-        stats = dict(expected=35, skipped=0, unexpected=0, flaky=0)
-        for change in [dict(expected=34), dict(skipped=1), dict(flaky=1), dict(unexpected=1)]:
+        stats = dict(expected=48, skipped=0, unexpected=0, flaky=0)
+        for change in [dict(expected=47), dict(skipped=1), dict(flaky=1), dict(unexpected=1)]:
             report.write_text(json.dumps(dict(stats={**stats, **change})))
             with self.subTest(change=change), self.assertRaises(ValueError):
                 release.check_results(report)

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AuthUser } from "../api/auth";
 import { authTokenKey, fetchCurrentUser, sendEmailVerification } from "../api/auth";
-import { completeMockPayment, createBankTransfer, createMockPayment, createStripePayment, downloadInvoicePdf, fetchBankTransfer, fetchDeliveryDetails, fetchStripePayment, reportBankTransfer, saveDeliveryDetails, type BankTransferPayment, type DeliveryDetails, type MockPayment, type StripePayment } from "../api/payments";
+import { closePayment, completeMockPayment, createBankTransfer, createMockPayment, createStripePayment, downloadInvoicePdf, fetchBankTransfer, fetchDeliveryDetails, fetchStripePayment, reportBankTransfer, saveDeliveryDetails, type BankTransferPayment, type DeliveryDetails, type MockPayment, type StripePayment } from "../api/payments";
 import { bankTransferEnabled, stripeEnabled, stripeTestMode } from "../config/runtime";
 import { useHistoryPanel } from "../hooks/useHistoryPanel";
 import "./PaymentCheckout.css";
@@ -20,8 +20,18 @@ function stripeReturnFromUrl(): { result: "success" | "cancelled"; paymentId: st
     : null;
 }
 
+function paymentConfirmed(reference: string | null) {
+  if (reference) {
+    window.sessionStorage.removeItem(`jonpc:stripe:${reference}`);
+    window.sessionStorage.removeItem(`jonpc:bank-transfer:${reference}`);
+    window.dispatchEvent(new CustomEvent("jonpc:checkout-committed", { detail: { requestReference: reference } }));
+  }
+  window.dispatchEvent(new CustomEvent("jonpc:order-requested"));
+  window.dispatchEvent(new CustomEvent("jonpc:payment-completed"));
+}
+
 function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
-  const [initialStripeReturn] = useState(stripeReturnFromUrl);
+  const [initialStripeReturn, setInitialStripeReturn] = useState(stripeReturnFromUrl);
   const [isOpen, setIsOpen] = useState(Boolean(initialStripeReturn));
   const [requestReference, setRequestReference] = useState<string | null>(null);
   const [payment, setPayment] = useState<MockPayment | BankTransferPayment | StripePayment | null>(null);
@@ -32,6 +42,7 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
   const [restoringStripePayment, setRestoringStripePayment] = useState(Boolean(initialStripeReturn));
+  const [editingPayment, setEditingPayment] = useState(false);
   const [transferAcknowledged, setTransferAcknowledged] = useState(false);
   const [delivery, setDelivery] = useState<DeliveryDetails>({ deliveryMethod: "DELIVERY", recipientName: "", phone: "", addressLine1: "", addressLine2: "", suburb: "", state: "VIC", postcode: "" });
   const [deliveryLoadedFor, setDeliveryLoadedFor] = useState<string | null>(null);
@@ -47,7 +58,10 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
         return;
       }
       openCheckoutPanel();
+      setInitialStripeReturn(null);
+      setRestoringStripePayment(false);
       setRequestReference(reference);
+      setEditingPayment(false);
       setPayment(null);
       setChoosingPayment(false);
       setStripeReturn(null);
@@ -62,7 +76,11 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
   }, [openCheckoutPanel, user]);
 
   useEffect(() => {
-    if (!initialStripeReturn || !user?.emailVerified) return;
+    if (!initialStripeReturn || user?.emailVerified === undefined) return;
+    if (!user.emailVerified) {
+      openCheckoutPanel();
+      return;
+    }
     const { result, paymentId } = initialStripeReturn;
     let cancelled = false;
     const clean = new URL(window.location.href);
@@ -74,6 +92,7 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
       if (cancelled) return;
       const token = window.localStorage.getItem(authTokenKey);
       if (!token) {
+        setInitialStripeReturn(null);
         setRestoringStripePayment(false);
         setError("Sign in again to confirm this Stripe payment.");
         return;
@@ -91,15 +110,13 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
         if (["SUCCEEDED", "FAILED", "CANCELLED"].includes(response.status) && savedRequestReference) {
           window.sessionStorage.removeItem(`jonpc:stripe:${savedRequestReference}`);
         }
-        if (response.status === "SUCCEEDED") {
-          window.dispatchEvent(new CustomEvent("jonpc:checkout-committed", { detail: { requestReference: savedRequestReference } }));
-          window.dispatchEvent(new CustomEvent("jonpc:payment-completed"));
-        }
+        if (response.status === "SUCCEEDED") paymentConfirmed(savedRequestReference);
       } catch (requestError) {
         if (!cancelled) setError(requestError instanceof Error ? requestError.message : "Unable to confirm the Stripe payment.");
       } finally {
         if (!cancelled) {
           setBusy(false);
+          setInitialStripeReturn(null);
           setRestoringStripePayment(false);
         }
       }
@@ -109,17 +126,32 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
   }, [initialStripeReturn, openCheckoutPanel, user?.emailVerified]);
 
   useEffect(() => {
-    if (!isOpen || !user?.emailVerified || !requestReference) return;
+    if (!isOpen || !user?.emailVerified || !requestReference || payment) return;
     const token = window.localStorage.getItem(authTokenKey);
     if (!token) return;
     let cancelled = false;
-    void fetchDeliveryDetails(token, requestReference).then((saved) => {
-      if (!cancelled && saved) setDelivery(saved);
+    void fetchDeliveryDetails(token, requestReference).then(async (saved) => {
+      if (cancelled || !saved) return;
+      const { activePaymentId, activeProvider, ...details } = saved;
+      // The pickup address belongs to the shop, never autofill it as the customer's home.
+      setDelivery(details.deliveryMethod === "PICKUP"
+        ? { ...details, addressLine1: "", addressLine2: "", suburb: "", state: "VIC", postcode: "" }
+        : { ...details, addressLine2: details.addressLine2 ?? "" });
+      if (!activePaymentId) return;
+      const current = activeProvider === "STRIPE"
+        ? await fetchStripePayment(token, activePaymentId)
+        : await fetchBankTransfer(token, activePaymentId);
+      if (cancelled) return;
+      if (activeProvider === "STRIPE") {
+        window.sessionStorage.setItem(`jonpc:stripe-request:${activePaymentId}`, requestReference);
+      }
+      setPayment(current);
+      if (current.status === "SUCCEEDED") paymentConfirmed(requestReference);
     }).catch((requestError) => {
       if (!cancelled) setError(requestError instanceof Error ? requestError.message : "Unable to load delivery address.");
     }).finally(() => { if (!cancelled) setDeliveryLoadedFor(requestReference); });
     return () => { cancelled = true; };
-  }, [isOpen, requestReference, user?.emailVerified]);
+  }, [isOpen, requestReference, user?.emailVerified, payment]);
 
   useEffect(() => {
     if (!isOpen || !user || user.emailVerified) return;
@@ -182,31 +214,59 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
     return () => { cancelled = true; window.clearInterval(interval); };
   }, [isOpen, payment]);
 
+  const pendingStripeId = payment && isStripePayment(payment)
+    && (payment.status === "PROCESSING" || (stripeReturn === "success" && payment.status === "CREATED"))
+    ? payment.paymentId : null;
+
   useEffect(() => {
-    if (!isOpen || !payment || !isStripePayment(payment) || stripeReturn !== "success" || !["CREATED", "PROCESSING"].includes(payment.status)) return;
+    if (!isOpen || !pendingStripeId) return;
     const token = window.localStorage.getItem(authTokenKey);
     if (!token) return;
     let cancelled = false;
     let attempts = 0;
     const refresh = async () => {
       try {
-        const response = await fetchStripePayment(token, payment.paymentId);
+        const response = await fetchStripePayment(token, pendingStripeId);
         if (cancelled) return;
         setPayment(response);
-        attempts += 1;
-        if (response.status === "SUCCEEDED") {
-          window.dispatchEvent(new CustomEvent("jonpc:order-requested"));
-          window.dispatchEvent(new CustomEvent("jonpc:payment-completed"));
-        } else if (attempts >= 12) {
-          setError("Stripe is still confirming the payment. You can safely check My Orders in a moment.");
-        }
+        if (response.status === "SUCCEEDED") paymentConfirmed(requestReference);
+        if (!["CREATED", "PROCESSING"].includes(response.status)) return;
       } catch {
-        attempts += 1;
+        if (cancelled) return;
       }
+      if (++attempts >= 12) {
+        setError("Stripe is still confirming the payment. You can safely check My Orders in a moment.");
+        return;
+      }
+      timer = window.setTimeout(refresh, 2000);
     };
-    const interval = window.setInterval(() => { if (attempts < 12) void refresh(); }, 2000);
-    return () => { cancelled = true; window.clearInterval(interval); };
-  }, [isOpen, payment, stripeReturn]);
+    let timer = window.setTimeout(refresh, 2000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [isOpen, pendingStripeId, requestReference]);
+
+  async function changeCheckout() {
+    const token = window.localStorage.getItem(authTokenKey);
+    if (!token || !requestReference || !payment || payment.status !== "CREATED") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await closePayment(token, payment.paymentId);
+      window.sessionStorage.removeItem(`jonpc:stripe-request:${payment.paymentId}`);
+      window.sessionStorage.removeItem(`jonpc:bank-transfer:${requestReference}`);
+      window.sessionStorage.removeItem(`jonpc:stripe:${requestReference}`);
+      setPayment(null);
+      setEditingPayment(false);
+      setDeliveryLoadedFor(null);
+      setChoosingPayment(false);
+      setTransferAcknowledged(false);
+      setStripeReturn(null);
+      window.dispatchEvent(new CustomEvent("jonpc:order-requested"));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to close this payment. Check My Orders.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function beginBankCheckout(reference: string, retry = false) {
     const token = window.localStorage.getItem(authTokenKey);
@@ -220,9 +280,12 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
       const storageKey = `jonpc:${bankTransferEnabled ? "bank-transfer" : "mock-payment"}:${reference}`;
       const key = retry ? crypto.randomUUID() : window.sessionStorage.getItem(storageKey) ?? crypto.randomUUID();
       window.sessionStorage.setItem(storageKey, key);
-      setPayment(bankTransferEnabled
+      const response = bankTransferEnabled
         ? await createBankTransfer(token, reference, key)
-        : await createMockPayment(token, reference, key));
+        : await createMockPayment(token, reference, key);
+      setPayment(response);
+      if (response.status === "SUCCEEDED") paymentConfirmed(reference);
+      if (["CANCELLED", "FAILED"].includes(response.status)) window.sessionStorage.removeItem(storageKey);
       setTransferAcknowledged(false);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to prepare checkout.");
@@ -244,7 +307,8 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
       const key = retry ? crypto.randomUUID() : window.sessionStorage.getItem(storageKey) ?? crypto.randomUUID();
       window.sessionStorage.setItem(storageKey, key);
       const response = await createStripePayment(token, reference, key);
-      if (!response.checkoutUrl) throw new Error("Stripe did not return a secure checkout page.");
+      if (response.status === "SUCCEEDED") paymentConfirmed(reference);
+      if (response.status === "CREATED" && !response.checkoutUrl) throw new Error("Stripe did not return a secure checkout page.");
       window.sessionStorage.setItem(`jonpc:stripe-request:${response.paymentId}`, reference);
       setStripeReturn(null);
       setPayment(response);
@@ -351,17 +415,32 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
   }
 
   if (!isOpen) return null;
+  const editPayment = requestReference && stripeReturn !== "success" && !transferAcknowledged && !busy
+    ? () => { setError(null); setEditingPayment(true); }
+    : undefined;
 
   return (
     <div className="payment-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) closeCheckoutPanel(); }}>
       <section className="payment-modal" role="dialog" aria-modal="true" aria-labelledby="payment-title">
         <button className="payment-close" type="button" onClick={closeCheckoutPanel} disabled={busy} aria-label="Close checkout">×</button>
 
-        {(restoringStripePayment || (deliveryLoading && !payment && user?.emailVerified)) && (
+        {restoringStripePayment && !user && (
+          <div className="payment-verification">
+            <span className="section-kicker">JON. PC / Checkout</span>
+            <h2 id="payment-title">Check your payment.</h2>
+            <p className="payment-intro">Sign in with the account you used at checkout. Check your payment status before trying to pay again.</p>
+            <button className="button button-primary payment-primary" type="button" onClick={() => {
+              dismissCheckoutPanel();
+              window.dispatchEvent(new CustomEvent("jonpc:open-account"));
+            }}>Sign in to check payment</button>
+          </div>
+        )}
+
+        {user?.emailVerified && (restoringStripePayment || (deliveryLoading && !payment)) && (
           <div className="payment-loading" aria-live="polite"><i /> {restoringStripePayment ? "Confirming your secure payment..." : "Preparing your secure checkout..."}</div>
         )}
 
-        {!restoringStripePayment && !user?.emailVerified && (
+        {user && !user.emailVerified && (
           <div className="payment-verification" aria-live="polite">
             <span className="section-kicker">JON. PC / Checkout</span>
             <h2 id="payment-title">Verify to continue.</h2>
@@ -374,7 +453,15 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
           </div>
         )}
 
-        {!restoringStripePayment && user?.emailVerified && !deliveryLoading && !payment && !choosingPayment && (
+        {!restoringStripePayment && user?.emailVerified && !payment && !requestReference && error && (
+          <>
+            <h2 id="payment-title">Check your payment.</h2>
+            <p className="payment-error" role="alert">{error}</p>
+            <button type="button" className="button button-primary payment-primary" onClick={payLater}>View My Orders</button>
+          </>
+        )}
+
+        {!restoringStripePayment && user?.emailVerified && requestReference && !deliveryLoading && !payment && !choosingPayment && (
           <>
             <span className="section-kicker">JON. PC / Checkout</span>
             <h2 id="payment-title">Delivery details.</h2>
@@ -409,7 +496,7 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
           <>
             <span className="section-kicker">JON. PC / Payment</span>
             <h2 id="payment-title">Choose how to pay.</h2>
-            <p className="payment-intro">See your original price, 5% Founder discount and final total before you pay.</p>
+            <p className="payment-intro">Review the total before you pay.</p>
             <div className="payment-methods">
               {stripeEnabled && <button className="payment-method payment-method-featured" type="button" onClick={() => void beginStripeCheckout(requestReference)} disabled={busy}>
                 <span className="payment-method-icon" aria-hidden="true">S</span>
@@ -428,12 +515,25 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
           </>
         )}
 
-        {payment?.status === "CREATED" && isBankTransfer(payment) && (
+        {editingPayment && payment?.status === "CREATED" && (
+          <>
+            <span className="section-kicker">JON. PC / Checkout</span>
+            <h2 id="payment-title">Edit checkout?</h2>
+            <p className="payment-intro">Editing releases your stock hold and any reserved discount.</p>
+            {error && <p className="payment-error" role="alert">{error}</p>}
+            <button className="button button-primary payment-primary" type="button" disabled={busy} onClick={changeCheckout}>
+              {busy ? "Closing…" : isBankTransfer(payment) ? "No transfer sent · Edit" : "I haven’t paid · Edit"}
+              <span aria-hidden="true">→</span>
+            </button>
+            <button className="payment-secondary" type="button" autoFocus disabled={busy} onClick={() => { setEditingPayment(false); setError(null); }}>Back to payment</button>
+          </>
+        )}
+
+        {!editingPayment && payment?.status === "CREATED" && isBankTransfer(payment) && (
           <>
             <span className="section-kicker">JON. PC / Bank transfer</span>
             <h2 id="payment-title">Complete payment.</h2>
-            <p className="payment-intro">Your order is reserved for 24 hours while you complete payment.</p>
-            <PaymentSummary payment={payment} />
+            <PaymentSummary payment={payment} onEdit={editPayment} />
             <div className="payment-bank-card">
               <div className="payment-bank-heading"><span>Transfer to</span><strong>{payment.bankName}</strong></div>
               <BankDetail label="Account name" value={payment.accountName} />
@@ -441,8 +541,7 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
               <BankDetail label="Account number" value={payment.accountNumber} copy />
               <BankDetail label="Payment reference" value={payment.paymentReference} copy highlight />
             </div>
-            <div className="payment-transfer-window"><span>Pay before</span><strong>{formatDateTime(payment.expiresAt)}</strong></div>
-            {payment.discountCents > 0 && <DiscountConfirmation payment={payment} hold="Reserved for 24 hours" />}
+            <div className="payment-transfer-window"><span>Reserved until</span><strong>{formatDateTime(payment.expiresAt)}</strong></div>
             {error && <p className="payment-error" role="alert">{error}</p>}
             <label className="payment-transfer-confirm"><input type="checkbox" checked={transferAcknowledged} onChange={(event) => setTransferAcknowledged(event.target.checked)} /><span>I&apos;ve completed the bank transfer using reference <strong>{payment.paymentReference}</strong>.</span></label>
             <button className="button button-primary payment-primary" type="button" onClick={markTransferred} disabled={busy || !transferAcknowledged}>{busy ? "Submitting…" : "Submit for review"}<span aria-hidden="true">↗</span></button>
@@ -450,13 +549,12 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
           </>
         )}
 
-        {payment?.status === "CREATED" && isStripePayment(payment) && (
+        {!editingPayment && payment?.status === "CREATED" && isStripePayment(payment) && (
           <>
             <span className="section-kicker">JON. PC / Secure payment</span>
             <h2 id="payment-title">{stripeReturn === "success" ? "Confirming payment." : stripeReturn === "cancelled" ? "Payment paused." : "Review and pay."}</h2>
-            <p className="payment-intro">{stripeReturn === "success" ? "Stripe is securely confirming your payment. Keep this window open for a moment." : stripeReturn === "cancelled" ? "Nothing was charged. Continue whenever you’re ready." : "Your 5% Founder discount is already included in the total below."}</p>
-            <PaymentSummary payment={payment} />
-            {payment.discountCents > 0 && <DiscountConfirmation payment={payment} hold="Reserved while this checkout is open" />}
+            {stripeReturn && <p className="payment-intro">{stripeReturn === "success" ? "Please wait for Stripe to confirm." : "Continue whenever you’re ready."}</p>}
+            <PaymentSummary payment={payment} onEdit={editPayment} />
             {error && <p className="payment-error" role="alert">{error}</p>}
             {stripeReturn !== "success" && payment.checkoutUrl && <button className="button button-primary payment-primary" type="button" onClick={() => window.location.assign(payment.checkoutUrl!)}>{stripeReturn === "cancelled" ? "Return to secure payment" : "Continue to secure payment"} <span aria-hidden="true">↗</span></button>}
             <button className="payment-secondary" type="button" onClick={payLater}>View My Orders</button>
@@ -477,7 +575,7 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
               <span><i /> Founder discount applied before payment</span>
             </div>
             {error && <p className="payment-error" role="alert">{error}</p>}
-            <button className="button button-primary payment-primary" type="button" onClick={() => complete("SUCCEEDED")} disabled={busy}>{busy ? "Confirming..." : `Complete payment · ${formatAud(payment.amountCents)}`} <span aria-hidden="true">↗</span></button>
+            <button className="button button-primary payment-primary" type="button" onClick={() => complete("SUCCEEDED")} disabled={busy}>{busy ? "Confirming..." : `Complete payment · ${formatAudExact(payment.amountCents)}`} <span aria-hidden="true">↗</span></button>
             <button className="payment-secondary" type="button" onClick={payLater} disabled={busy}>Pay later</button>
             <small className="payment-demo-note">Internal test simulation only. No card details are collected or processed.</small>
           </>
@@ -487,9 +585,8 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
           <>
             <span className="section-kicker payment-review-kicker"><i /> Transfer submitted</span>
             <h2 id="payment-title">Bank review in progress.</h2>
-            <p className="payment-intro">Your order remains reserved while we verify your payment. This usually takes up to 1 business day. Thank you for your patience.</p>
+            <p className="payment-intro">Your order is reserved. Review usually takes one business day.</p>
             <PaymentSummary payment={payment} />
-            <div className="payment-review-state"><span>Current status</span><strong>Awaiting ANZ verification</strong></div>
             {error && <p className="payment-error" role="alert">{error}</p>}
             <button className="button button-primary payment-primary" type="button" onClick={payLater}>View my orders <span aria-hidden="true">→</span></button>
           </>
@@ -509,7 +606,7 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
         {payment?.status === "FAILED" && (
           <>
             <span className="section-kicker">Payment not completed</span>
-            <h2 id="payment-title">Nothing was charged.</h2>
+            <h2 id="payment-title">Payment not confirmed.</h2>
             <p className="payment-intro">{isBankTransfer(payment) && payment.failureReason ? `${payment.failureReason}. Your order is still saved and no Founder place was claimed.` : "Your order is still saved and no Founder place was claimed."}</p>
             <PaymentSummary payment={payment} />
             {error && <p className="payment-error" role="alert">{error}</p>}
@@ -522,10 +619,12 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
         {payment?.status === "CANCELLED" && (
           <>
             <span className="section-kicker">Payment window closed</span>
-            <h2 id="payment-title">Reservation released.</h2>
+            <h2 id="payment-title">This payment attempt is closed.</h2>
             <p className="payment-intro">{isStripePayment(payment)
-              ? "The secure payment session ended before payment was completed. Nothing was charged and no Founder place was assigned."
-              : "The 24-hour payment window ended before the transfer was submitted. Your reservation was released and no Founder place was assigned."}</p>
+              ? "The secure payment session ended before this attempt was completed. Check My Orders for your order's current status."
+              : payment.failureReason
+                ? `${payment.failureReason}. Check My Orders for your order's current status.`
+                : "This bank-transfer payment attempt was cancelled. Check My Orders for your order's current status."}</p>
             <PaymentSummary payment={payment} />
             {isStripePayment(payment)
               ? <button className="button button-primary payment-primary" type="button" onClick={() => requestReference && beginStripeCheckout(requestReference, true)} disabled={busy}>{busy ? "Preparing..." : "Start a new secure payment"} <span aria-hidden="true">↗</span></button>
@@ -537,7 +636,7 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
           <>
             <span className="section-kicker payment-success-kicker"><i /> Payment confirmed</span>
             <h2 id="payment-title">You&apos;re in.</h2>
-            <p className="payment-intro">Your order is confirmed{payment.discountCents > 0 ? ` and you saved ${formatAudExact(payment.discountCents)}.` : "."} We’ll dispatch within 7–14 business days.</p>
+            <p className="payment-intro">{payment.shippingFeeCents > 0 ? "We’ll dispatch within 7–14 business days." : "We’ll contact you when your PC is ready for pickup."}</p>
             <PaymentSummary payment={payment} />
             {payment.discountCents > 0 && (
               <div className="payment-reward-result">
@@ -556,10 +655,14 @@ function PaymentCheckout({ user, onUserChange }: PaymentCheckoutProps) {
   );
 }
 
-function PaymentSummary({ payment }: { payment: MockPayment | BankTransferPayment | StripePayment }) {
+function PaymentSummary({ payment, onEdit }: { payment: MockPayment | BankTransferPayment | StripePayment; onEdit?: () => void }) {
   return (
     <div className="payment-summary">
-      <div className="payment-summary-reference"><span>Order</span><strong>{payment.orderReference}</strong></div>
+      <div className="payment-summary-reference">
+        <span>Order</span>
+        {onEdit && <button type="button" className="payment-edit" aria-label="Edit delivery or payment method" onClick={onEdit}>Edit</button>}
+        <strong>{payment.orderReference}</strong>
+      </div>
       <div className="payment-summary-total"><span>Total</span><strong>{formatAudExact(payment.amountCents)}</strong></div>
       <div className="payment-summary-breakdown">
         <span><i>Product subtotal</i><b>{formatAudExact(payment.productSubtotalCents)}</b></span>
@@ -594,10 +697,6 @@ function isStripePayment(payment: MockPayment | BankTransferPayment | StripePaym
 
 function formatDateTime(value: string) {
   return new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
-}
-
-function formatAud(amountCents: number) {
-  return new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }).format(amountCents / 100);
 }
 
 function formatAudExact(amountCents: number) {

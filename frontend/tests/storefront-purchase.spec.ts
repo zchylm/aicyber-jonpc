@@ -302,3 +302,117 @@ test('checkout action is readable before hover on the secure payment review', as
   await expect(action).toHaveCSS('color', 'rgb(10, 17, 16)');
   await expect(page.getByRole('button', { name: 'View My Orders' })).toHaveCSS('color', 'rgb(211, 231, 227)');
 });
+
+for (const width of [320, 390, 1440]) {
+  test(`resume checkout and edit only after confirmation at ${width}px`, async ({ page }) => {
+    let closures = 0;
+    await page.setViewportSize({ width, height: 844 });
+    await page.addInitScript(() => localStorage.setItem('jonpc.auth.token', 'checkout-style-token'));
+    await page.route(url => url.pathname === '/api/auth/me', route => route.fulfill({ json: checkoutStyleUser, headers: checkoutCors }));
+    await page.route(url => url.pathname === '/api/orders/delivery/EDIT-QA', route => route.fulfill({
+      headers: checkoutCors,
+      json: {
+        deliveryMethod: 'PICKUP', recipientName: 'Checkout Style QA', phone: '0412345678',
+        addressLine1: '205 Kensington Road', suburb: 'West Melbourne', state: 'VIC', postcode: '3003',
+        ...(closures ? {} : { activePaymentId: 'edit-payment', activeProvider: 'STRIPE' }),
+      },
+    }));
+    await page.route(url => url.pathname === '/api/payments/stripe/edit-payment', route => route.fulfill({
+      headers: checkoutCors,
+      json: {
+        paymentId: 'edit-payment', orderReference: 'JON-PC-20261226-ABCDEFGHIJKLMN',
+        status: 'CREATED', checkoutUrl: 'https://checkout.example.test/preview',
+        amountCents: 256405, productSubtotalCents: 269900, discountCents: 13495, shippingFeeCents: 0,
+      },
+    }));
+    await page.route(url => url.pathname === '/api/orders/payments/edit-payment/close', route => {
+      if (route.request().method() === 'POST') closures++;
+      return route.fulfill({ status: 204, headers: checkoutCors });
+    });
+    await page.goto('/products/strike-5060/');
+    await expect(page.getByRole('button', { name: 'Open account for Checkout Style QA' })).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('jonpc:open-checkout', { detail: { requestReference: 'EDIT-QA' } })));
+    const dialog = page.getByRole('dialog', { name: 'Review and pay.' });
+    const edit = dialog.getByRole('button', { name: 'Edit delivery or payment method' });
+    await expect(edit).toBeVisible();
+    expect(await dialog.evaluate(panel => panel.scrollWidth <= panel.clientWidth)).toBe(true);
+    const button = await edit.boundingBox();
+    const order = await dialog.getByText('JON-PC-20261226-ABCDEFGHIJKLMN').boundingBox();
+    expect(button!.height).toBeGreaterThanOrEqual(44);
+    expect(button!.y + button!.height).toBeLessThanOrEqual(order!.y);
+    await edit.click();
+    await page.getByRole('button', { name: 'Back to payment' }).click();
+    await expect(edit).toBeVisible();
+    expect(closures).toBe(0);
+    await edit.click();
+    await page.getByRole('button', { name: /I haven’t paid/ }).click();
+    await expect(page.getByRole('radio', { name: /West Melbourne pickup/ })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByLabel('Recipient name')).toHaveValue('Checkout Style QA');
+    await page.getByRole('radio', { name: /Melbourne delivery/ }).click();
+    await expect(page.getByLabel('Street address')).toHaveValue('');
+    await expect(page.getByLabel('Postcode')).toHaveValue('');
+    expect(closures).toBe(1);
+  });
+}
+
+for (const result of ['success', 'cancelled']) {
+  test(`Stripe ${result} after sign-out requires login and a server status before showing an order`, async ({ page }) => {
+    const headers = { ...checkoutCors, 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type' };
+    let lookups = 0;
+    await page.route(url => url.pathname === '/api/auth/login', route => route.fulfill({
+      headers, json: { accessToken: 'test-only', user: checkoutStyleUser },
+    }));
+    await page.route(url => url.pathname === '/api/auth/me', route => route.fulfill({ headers, json: checkoutStyleUser }));
+    await page.route(url => url.pathname === '/api/payments/stripe/return-test', async route => {
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ headers, status: 204 });
+      expect(route.request().headers().authorization).toBe('Bearer test-only');
+      lookups++;
+      await route.fulfill({ headers, json: {
+        paymentId: 'return-test', orderReference: 'SO-RETURN', status: result === 'success' ? 'SUCCEEDED' : 'CREATED',
+        checkoutUrl: result === 'success' ? null : 'https://checkout.example.test/fixture',
+        amountCents: 239905, productSubtotalCents: 249900, discountCents: 12495, shippingFeeCents: 2500,
+      } });
+    });
+    await page.goto('/?stripe_result=' + result + '&stripe_payment=return-test');
+    const dialog = page.getByRole('dialog');
+    const signIn = dialog.getByRole('button', { name: 'Sign in to check payment' });
+    await expect(signIn).toBeVisible();
+    await expect(dialog).not.toContainText('Payment confirmed');
+    expect(lookups).toBe(0);
+    await signIn.click();
+    await dialog.getByPlaceholder('you@example.com').fill('buyer@example.test');
+    await dialog.getByPlaceholder('Your password', { exact: true }).fill('fixture-only');
+    await dialog.getByRole('button', { name: 'Log in', exact: true }).click();
+    await expect(dialog).toContainText('SO-RETURN');
+    await expect(dialog).toContainText(result === 'success' ? 'Payment confirmed' : 'Payment paused.');
+    await expect(page).not.toHaveURL(/stripe_result|stripe_payment/);
+    expect(lookups).toBe(1);
+  });
+}
+
+test('Stripe return for an unverified account shows verification without requesting payment', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('jonpc.auth.token', 'test-only'));
+  await page.route(url => url.pathname === '/api/auth/me', route => route.fulfill({
+    headers: checkoutCors, json: { ...checkoutStyleUser, emailVerified: false },
+  }));
+  let lookups = 0;
+  await page.route(url => url.pathname.startsWith('/api/payments/'), route => { lookups++; return route.abort(); });
+  await page.goto('/?stripe_result=success&stripe_payment=unverified');
+  await expect(page.getByRole('dialog')).toContainText('Verify to continue.');
+  await expect(page.getByRole('button', { name: 'Send verification email' })).toBeEnabled();
+  expect(lookups).toBe(0);
+});
+
+test('a denied Stripe lookup never shows payment confirmation or a new delivery form', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('jonpc.auth.token', 'test-only'));
+  await page.route(url => url.pathname === '/api/auth/me', route => route.fulfill({ headers: checkoutCors, json: checkoutStyleUser }));
+  await page.route(url => url.pathname === '/api/payments/stripe/other-account', route => route.fulfill({
+    status: 403, headers: checkoutCors, json: { detail: 'Payment unavailable for this account.' },
+  }));
+  await page.goto('/?stripe_result=success&stripe_payment=other-account');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'View My Orders' })).toBeEnabled();
+  await expect(dialog).not.toContainText('Payment confirmed');
+  await expect(dialog).not.toContainText('Delivery details.');
+});

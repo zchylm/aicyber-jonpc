@@ -1,6 +1,10 @@
 package com.aicyber.backend.email.service;
 
 import com.aicyber.backend.configurator.dto.ConfiguratorBuildRequest;
+import com.aicyber.backend.configurator.dto.ConfiguratorSelection;
+import com.aicyber.backend.configurator.service.ConfiguratorCatalog;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import com.aicyber.backend.email.model.EmailDraft;
 import com.aicyber.backend.email.template.EmailContent;
 import com.aicyber.backend.email.template.EmailTemplateFactory;
@@ -27,16 +31,41 @@ public class CustomerEmailService {
     }
 
     public void buildReceived(UUID requestId, ConfiguratorBuildRequest request, String reference) {
-        buildReceived(requestId, request.email(), request.name(), reference);
+        buildReceived(requestId, request.email(), request.name(), reference, selectedParts(request.configuration()));
     }
 
     public void buildReceived(UUID requestId, String email, String name, String reference) {
-        EmailContent customer = templates.buildReceived(name, reference);
+        buildReceived(requestId, email, name, reference, Map.of());
+    }
+
+    // Resolve labels once when the validated selection is submitted. Never forward free-form answers.
+    private Map<String, String> selectedParts(ConfiguratorSelection selection) {
+        var catalogue = ConfiguratorCatalog.response().options();
+        Map<String, String> parts = new LinkedHashMap<>();
+        Map<String, String> ids = new LinkedHashMap<>();
+        ids.put("CPU", selection.cpuId());
+        ids.put("GPU", selection.gpuId());
+        ids.put("Memory", selection.memoryId());
+        ids.put("Storage", selection.storageId());
+        ids.put("Motherboard", selection.motherboardId());
+        ids.put("PSU", selection.psuId());
+        ids.put("Case", selection.caseId());
+        ids.put("Cooling", selection.coolingId());
+        ids.forEach((label, id) -> catalogue.get(label.toLowerCase(java.util.Locale.ROOT)).stream()
+                .filter(option -> option.id().equals(id)).findFirst()
+                .ifPresent(option -> parts.put(label, option.label())));
+        if ("white".equals(selection.caseColorId())) parts.put("Colour", "White");
+        if ("black".equals(selection.caseColorId())) parts.put("Colour", "Black");
+        return parts;
+    }
+
+    private void buildReceived(UUID requestId, String email, String name, String reference, Map<String, String> parts) {
+        EmailContent customer = templates.buildReceived(name, reference, parts);
         outbox.enqueue(draft("CUSTOM_BUILD_RECEIVED", email, name, customer,
                 "BUILD_REQUEST", requestId, "custom-build-received:" + requestId));
 
         if (operationsRecipient != null && !operationsRecipient.isBlank()) {
-            EmailContent operations = templates.operationsBuildReceived(reference, name);
+            EmailContent operations = templates.operationsBuildReceived(reference, name, parts);
             outbox.enqueue(draft("OPERATIONS_BUILD_ALERT", operationsRecipient, "JON. PC Operations", operations,
                     "BUILD_REQUEST", requestId, "operations-build-alert:" + requestId));
         }

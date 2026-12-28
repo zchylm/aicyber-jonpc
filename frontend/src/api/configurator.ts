@@ -107,6 +107,7 @@ export type OrderHistoryItem = {
   orderStatus: string | null;
   paymentReference: string | null;
   paymentStatus: string | null;
+  reservations: { stockReserved: boolean; founderReserved: boolean } | null;
   invoiceId: string | null;
   invoiceNumber: string | null;
   invoiceIssuedAt: string | null;

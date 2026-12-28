@@ -28,7 +28,8 @@ public class BankTransferExpiryService {
     public void expireDue() {
         if (!properties.enabled()) return;
         for (Payment payment : paymentRepository.findExpiredBankTransfers()) {
-            paymentRepository.cancelExpired(payment.id());
+            if (!paymentRepository.cancelExpired(payment.id())
+                    || paymentRepository.hasOtherActiveAttempt(payment.orderId(), payment.id())) continue;
             salesOrderService.releaseReservation(payment.orderId());
             founderDiscounts.release(payment.orderId());
         }

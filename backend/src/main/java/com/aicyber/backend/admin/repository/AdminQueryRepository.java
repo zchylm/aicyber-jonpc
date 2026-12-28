@@ -1,6 +1,7 @@
 package com.aicyber.backend.admin.repository;
 
 import com.aicyber.backend.admin.dto.AdminOrderDetailResponse;
+import com.aicyber.backend.admin.dto.AdminOrderQueue;
 import com.aicyber.backend.admin.dto.AdminOrderSummaryResponse;
 import com.aicyber.backend.admin.dto.AdminOverviewResponse;
 import com.aicyber.backend.admin.dto.AdminRewardSnapshotResponse;
@@ -22,6 +23,53 @@ public class AdminQueryRepository {
     public AdminQueryRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+    }
+
+    // Always evaluate the latest invoice send, including the provider outcome of that attempt.
+    private static final String INVOICE_DELIVERY = """
+            LEFT JOIN LATERAL (
+                SELECT COALESCE(e.status, a.status) AS status, a.sent_at
+                FROM invoice_delivery_attempts a
+                LEFT JOIN transactional_email_outbox e
+                  ON e.idempotency_key = 'invoice-delivery:' || a.id::text
+                 AND e.aggregate_id = a.invoice_id AND e.message_type = 'TAX_INVOICE'
+                WHERE a.invoice_id = i.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+            ) d ON TRUE
+            """;
+
+    // Counts and drill-down use identical predicates. No client strings enter the SQL.
+    private static String condition(AdminOrderQueue queue) {
+        return switch (queue) {
+            case ALL -> "TRUE";
+            case TODAY -> """
+                    (s.created_at AT TIME ZONE 'Australia/Melbourne')::date =
+                    (CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Melbourne')::date
+                    """;
+            case PREPARING -> """
+                    s.status IN ('PAID','REWARD_ELIGIBLE') AND EXISTS (
+                        SELECT 1 FROM order_fulfilments f WHERE f.sales_order_id = s.id AND f.status = 'PREPARING')
+                    """;
+            case DELIVERY -> """
+                    EXISTS (SELECT 1 FROM order_fulfilments f
+                            WHERE f.sales_order_id = s.id AND f.status = 'ISSUE_REPORTED')
+                    """;
+            case MISSING_INVOICE -> """
+                    s.status IN ('PAID','REWARD_ELIGIBLE') AND NOT EXISTS (
+                        SELECT 1 FROM sales_invoices si WHERE si.sales_order_id = s.id)
+                    """;
+            case EMAIL -> """
+                    EXISTS (SELECT 1 FROM sales_invoices i
+                    %s
+                    WHERE i.sales_order_id = s.id AND d.status IN ('FAILED','BOUNCED','SUPPRESSED','COMPLAINED'))
+                    """.formatted(INVOICE_DELIVERY);
+            case PAYMENT -> """
+                    s.status = 'PENDING_PAYMENT' AND (
+                        EXISTS (SELECT 1 FROM payments p WHERE p.order_id = s.id AND p.status = 'SUCCEEDED')
+                        OR (SELECT p.status = 'FAILED' OR (p.provider = 'STRIPE' AND p.status = 'PROCESSING'
+                            AND p.updated_at < CURRENT_TIMESTAMP - INTERVAL '30 minutes')
+                            FROM payments p WHERE p.order_id = s.id ORDER BY p.created_at DESC, p.id DESC LIMIT 1))
+                    """;
+        };
     }
 
     public AdminOverviewResponse overview() {
@@ -55,20 +103,18 @@ public class AdminQueryRepository {
                            (SELECT COALESCE(SUM(b.reorder_point), 0)
                             FROM inventory_balances b WHERE b.inventory_item_id = i.id)) AS low_stock_components,
                     (SELECT COUNT(*) FROM inventory_items) AS inventory_skus
-                    ,(SELECT COUNT(*) FROM sales_orders s WHERE s.status = 'PENDING_PAYMENT'
-                        AND EXISTS (SELECT 1 FROM payments p WHERE p.order_id = s.id AND p.status = 'FAILED')
-                        AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = s.id AND p.status = 'SUCCEEDED')) AS payment_issues
-                    ,(SELECT COUNT(*) FROM invoice_delivery_attempts d WHERE d.status = 'FAILED'
-                        AND d.id = (SELECT d2.id FROM invoice_delivery_attempts d2
-                                    WHERE d2.invoice_id = d.invoice_id ORDER BY d2.created_at DESC, d2.id DESC LIMIT 1)) AS email_issues
+                    ,(SELECT COUNT(*) FROM sales_orders s WHERE %s) AS payment_issues
+                    ,(SELECT COUNT(*) FROM sales_orders s WHERE %s) AS email_issues
+                    ,(SELECT COUNT(*) FROM sales_orders s WHERE %s) AS preparing_orders
+                    ,(SELECT COUNT(*) FROM sales_orders s WHERE %s) AS delivery_issues
+                    ,(SELECT COUNT(*) FROM sales_orders s WHERE %s) AS missing_invoices
                     ,COALESCE((SELECT FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(b.created_at))) / 3600)
                         FROM build_requests b WHERE b.user_id IS NOT NULL AND b.status <> 'CANCELLED'
                           AND b.configuration_snapshot->'answers'->>'systemSku' IS NULL
                           AND NOT EXISTS (SELECT 1 FROM build_request_system_items si WHERE si.build_request_id = b.id)
                           AND NOT EXISTS (SELECT 1 FROM custom_build_quotes q WHERE q.build_request_id = b.id)
                           AND NOT EXISTS (SELECT 1 FROM sales_orders s WHERE s.build_request_id = b.id)), 0) AS oldest_review_hours
-                    ,(SELECT COUNT(*) FROM sales_orders s WHERE (s.created_at AT TIME ZONE 'Australia/Melbourne')::date =
-                        (CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Melbourne')::date) AS orders_today
+                    ,(SELECT COUNT(*) FROM sales_orders s WHERE %s) AS orders_today
                     ,COALESCE((SELECT SUM(p.amount_cents) FROM payments p WHERE p.status = 'SUCCEEDED'
                         AND (p.succeeded_at AT TIME ZONE 'Australia/Melbourne')::date =
                             (CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Melbourne')::date), 0) AS revenue_today
@@ -81,7 +127,10 @@ public class AdminQueryRepository {
                         AND NOT EXISTS (SELECT 1 FROM build_request_system_items si WHERE si.build_request_id = b.id)
                         AND (b.created_at AT TIME ZONE 'Australia/Melbourne')::date =
                             (CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Melbourne')::date) AS custom_today
-                """, (resultSet, rowNum) -> new AdminOverviewResponse(
+                """.formatted(condition(AdminOrderQueue.PAYMENT), condition(AdminOrderQueue.EMAIL),
+                        condition(AdminOrderQueue.PREPARING), condition(AdminOrderQueue.DELIVERY),
+                        condition(AdminOrderQueue.MISSING_INVOICE), condition(AdminOrderQueue.TODAY)),
+                (resultSet, rowNum) -> new AdminOverviewResponse(
                 resultSet.getLong("total_orders"),
                 resultSet.getLong("pending_orders"),
                 resultSet.getLong("paid_orders"),
@@ -96,6 +145,9 @@ public class AdminQueryRepository {
                 resultSet.getLong("inventory_skus"),
                 resultSet.getLong("payment_issues"),
                 resultSet.getLong("email_issues"),
+                resultSet.getLong("preparing_orders"),
+                resultSet.getLong("delivery_issues"),
+                resultSet.getLong("missing_invoices"),
                 resultSet.getLong("oldest_review_hours"),
                 resultSet.getLong("orders_today"),
                 resultSet.getLong("revenue_today"),
@@ -174,21 +226,26 @@ public class AdminQueryRepository {
         ));
     }
 
-    public long countOrders(String query, String status) {
+    private static final String ORDER_FILTER = """
+            WHERE (? = '' OR LOWER(s.order_reference) LIKE ? OR LOWER(u.email) LIKE ?
+                   OR LOWER(u.display_name) LIKE ? OR LOWER(u.customer_reference) LIKE ?
+                   OR LOWER(COALESCE(i.invoice_number, '')) LIKE ?
+                   OR EXISTS (SELECT 1 FROM payments px WHERE px.order_id = s.id AND LOWER(px.payment_reference) LIKE ?))
+              AND (? = '' OR s.status = ?)
+              AND (%s)
+            """;
+
+    public long countOrders(String query, String status, AdminOrderQueue queue) {
         return jdbcTemplate.queryForObject("""
                 SELECT COUNT(*)
                 FROM sales_orders s
                 JOIN users u ON u.id = s.user_id
                 LEFT JOIN sales_invoices i ON i.sales_order_id = s.id
-                WHERE (? = '' OR LOWER(s.order_reference) LIKE ? OR LOWER(u.email) LIKE ?
-                       OR LOWER(u.display_name) LIKE ? OR LOWER(u.customer_reference) LIKE ?
-                       OR LOWER(COALESCE(i.invoice_number, '')) LIKE ?
-                       OR EXISTS (SELECT 1 FROM payments px WHERE px.order_id = s.id AND LOWER(px.payment_reference) LIKE ?))
-                  AND (? = '' OR s.status = ?)
-                """, Long.class, query, like(query), like(query), like(query), like(query), like(query), like(query), status, status);
+                """ + ORDER_FILTER.formatted(condition(queue)),
+                Long.class, query, like(query), like(query), like(query), like(query), like(query), like(query), status, status);
     }
 
-    public List<AdminOrderSummaryResponse> findOrders(String query, String status, int limit, int offset) {
+    public List<AdminOrderSummaryResponse> findOrders(String query, String status, int limit, long offset, AdminOrderQueue queue) {
         return jdbcTemplate.query("""
                 SELECT s.id, s.order_reference, u.display_name, u.email, u.customer_reference, s.amount_cents, s.currency,
                        s.status, p.status AS payment_status, p.payment_reference, q.status AS reward_status,
@@ -197,7 +254,7 @@ public class AdminQueryRepository {
                 JOIN users u ON u.id = s.user_id
                 LEFT JOIN LATERAL (
                     SELECT status, payment_reference FROM payments
-                    WHERE order_id = s.id ORDER BY created_at DESC LIMIT 1
+                    WHERE order_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
                 ) p ON TRUE
                 LEFT JOIN LATERAL (
                     SELECT status FROM reward_commitments
@@ -205,12 +262,8 @@ public class AdminQueryRepository {
                     ORDER BY locked_at DESC LIMIT 1
                 ) q ON TRUE
                 LEFT JOIN sales_invoices i ON i.sales_order_id = s.id
-                WHERE (? = '' OR LOWER(s.order_reference) LIKE ? OR LOWER(u.email) LIKE ?
-                       OR LOWER(u.display_name) LIKE ? OR LOWER(u.customer_reference) LIKE ?
-                       OR LOWER(COALESCE(i.invoice_number, '')) LIKE ?
-                       OR LOWER(COALESCE(p.payment_reference, '')) LIKE ?)
-                  AND (? = '' OR s.status = ?)
-                ORDER BY s.created_at DESC
+                """ + ORDER_FILTER.formatted(condition(queue)) + """
+                ORDER BY s.created_at DESC, s.id DESC
                 LIMIT ? OFFSET ?
                 """, (resultSet, rowNum) -> new AdminOrderSummaryResponse(
                 resultSet.getObject("id", UUID.class),
@@ -347,10 +400,7 @@ public class AdminQueryRepository {
                 SELECT i.id, i.invoice_number, i.status, i.subtotal_ex_gst_cents, i.gst_cents,
                        i.total_cents, i.issued_at, d.status AS delivery_status, d.sent_at
                 FROM sales_invoices i
-                LEFT JOIN LATERAL (
-                    SELECT status, sent_at FROM invoice_delivery_attempts
-                    WHERE invoice_id = i.id ORDER BY created_at DESC, id DESC LIMIT 1
-                ) d ON TRUE
+                """ + INVOICE_DELIVERY + """
                 WHERE i.sales_order_id = ?
                 """, (resultSet, rowNum) -> new AdminOrderDetailResponse.InvoiceItem(
                 resultSet.getObject("id", UUID.class), resultSet.getString("invoice_number"),

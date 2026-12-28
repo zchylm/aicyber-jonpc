@@ -78,11 +78,17 @@ public class SalesOrderRepository {
                 .stream().findFirst().orElse("PICKUP");
         long shippingFeeCents = "PICKUP".equals(deliveryMethod) ? 0 : MELBOURNE_METRO_SHIPPING_CENTS;
         long totalCents = source.productSubtotalCents() + shippingFeeCents;
-        jdbcTemplate.update(
-                "INSERT INTO sales_orders " +
-                        "(id, user_id, build_request_id, order_reference, amount_cents, product_subtotal_cents, shipping_fee_cents, currency, status) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'AUD', 'PENDING_PAYMENT') " +
-                        "ON CONFLICT (build_request_id) DO NOTHING",
+        int writable = jdbcTemplate.update("""
+                INSERT INTO sales_orders
+                    (id, user_id, build_request_id, order_reference, amount_cents, product_subtotal_cents, shipping_fee_cents, currency, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'AUD', 'PENDING_PAYMENT')
+                ON CONFLICT (build_request_id) DO UPDATE SET
+                    shipping_fee_cents = EXCLUDED.shipping_fee_cents,
+                    amount_cents = sales_orders.product_subtotal_cents - sales_orders.discount_cents + EXCLUDED.shipping_fee_cents,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE sales_orders.status = 'PENDING_PAYMENT' AND NOT EXISTS (
+                    SELECT 1 FROM payments p WHERE p.order_id = sales_orders.id AND p.status IN ('CREATED','PROCESSING'))
+                """,
                 orderId,
                 source.userId(),
                 source.id(),
@@ -92,12 +98,17 @@ public class SalesOrderRepository {
                 shippingFeeCents
         );
         SalesOrder order = findByBuildRequestId(source.id()).orElseThrow();
+        if (writable == 0) return order;
         jdbcTemplate.update("""
                 INSERT INTO sales_order_delivery
                     (sales_order_id, delivery_method, recipient_name, phone, address_line_1, address_line_2, suburb, state, postcode, country)
                 SELECT ?, delivery_method, recipient_name, phone, address_line_1, address_line_2, suburb, state, postcode, country
                 FROM build_delivery_details WHERE build_request_id = ?
-                ON CONFLICT (sales_order_id) DO NOTHING
+                ON CONFLICT (sales_order_id) DO UPDATE SET
+                    delivery_method = EXCLUDED.delivery_method, recipient_name = EXCLUDED.recipient_name,
+                    phone = EXCLUDED.phone, address_line_1 = EXCLUDED.address_line_1, address_line_2 = EXCLUDED.address_line_2,
+                    suburb = EXCLUDED.suburb, state = EXCLUDED.state, postcode = EXCLUDED.postcode,
+                    country = EXCLUDED.country, captured_at = CURRENT_TIMESTAMP
                 """, order.id(), source.id());
         return order;
     }

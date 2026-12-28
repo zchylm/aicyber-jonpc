@@ -1,0 +1,130 @@
+/* The dashboard uses the same typeface as the storefront, including labels and figures. */
+.admin-shell .admin-topbar { min-height: 104px; border: 0; }
+.admin-shell .admin-topbar h1 { font-size: 28px; font-weight: 750; margin: 0; }
+.admin-topbar small { display: block; color: #55675e; margin-top: 4px; font-size: 13px; }
+.admin-shell .admin-refresh, .ops-filter-head button, .ops-pager button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  font: 600 14px 'Manrope', Arial, sans-serif; text-transform: none; letter-spacing: 0;
+  min-height: 42px; padding: 8px 15px; border-radius: 10px; border: 1px solid #d3ddd6;
+  color: #244636; background: white; cursor: pointer;
+}
+.admin-refresh svg { width: 17px; }
+.admin-shell .admin-refresh:hover, .ops-pager button:hover, .ops-filter-head button:hover { background: #eaf3ed; }
+.admin-shell .admin-workspace-label, .admin-shell .admin-profile button { font: 600 12px 'Manrope', Arial, sans-serif; text-transform: none; letter-spacing: 0; color: #b2c2b9; }
+.admin-shell .admin-sidebar nav button { font-size: 14px; font-weight: 600; border-radius: 9px; min-height: 44px; }
+.admin-shell .admin-sidebar nav button.active { background: #243a30; color: #d6faac; }
+.admin-shell .admin-profile strong { font-size: 14px; }
+.admin-shell .admin-profile small { font-size: 11px; color: #b3c0ba; }
+.admin-shell button:focus-visible { outline: 3px solid #389567; outline-offset: -3px; }
+.admin-shell .admin-sidebar button:focus-visible, .ops-metrics button:focus-visible { outline-color: #c3ef80; }
+.ops { --gap: clamp(16px, 1.6vw, 26px); font-size: 14px; font-variant-numeric: tabular-nums; }
+.ops button { color: inherit; font: inherit; text-align: left; border: 0; background: none; padding: 0; cursor: pointer; }
+.ops svg { flex: none; }
+.ops-metrics {
+  display: grid; grid-template-columns: 1fr 1.25fr 1fr; padding: 26px 0; border-radius: 18px;
+  color: #fff; background: #133a2c;
+}
+.ops-metrics > * { position: relative; min-width: 0; padding: 2px clamp(20px, 2.1vw, 36px) !important; }
+.ops-metrics > * + * { border-left: 1px solid #3a594c; }
+.ops-metrics span { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; color: #e4f2e9; }
+.ops-metrics span svg { color: var(--admin-lime); }
+.ops-metrics strong { display: block; margin-top: 12px; font-size: clamp(30px, 2.9vw, 46px); letter-spacing: -.045em; line-height: 1.12; overflow-wrap: anywhere; }
+.ops-metrics button:first-child strong { color: var(--admin-lime); }
+.ops-metrics button > svg { position: absolute; right: 24px; bottom: 8px; color: #a4c0b2; }
+.ops-metrics button:hover > svg { color: var(--admin-lime); transform: translateX(3px); }
+.ops-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: var(--gap); margin: var(--gap) 0; align-items: start; }
+.ops-panel { background: white; border: 1px solid #dbe5df; border-radius: 16px; overflow: hidden; box-shadow: 0 2px 4px rgba(30,54,40,.025); }
+.ops-panel header, .ops-panel .ops-item, .ops-empty, .ops-filter-head, .ops-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ops-panel header { padding: 13px var(--gap); min-height: 68px; border-bottom: 1px solid #e4ebe6; }
+.ops-panel h2, .ops-filter-head h2 { margin: 0; font-size: 19px; font-weight: 750; letter-spacing: -.025em; }
+.ops-panel header button { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; min-height: 40px; font-weight: 700; color: #166245; }
+.ops-panel header button:hover { text-decoration: underline; }
+.ops-panel header svg { width: 16px; }
+.ops-count { border-radius: 50px; color: #294d3a; background: #e4f5d6; padding: 6px 12px; font-weight: 700; font-size: 13px; white-space: nowrap; }
+.ops-work:has(.urgent) .ops-count { color: #9c352f; background: #ffebe7; }
+.ops-panel > button, .ops-panel > .ops-item { width: 100%; padding: 13px var(--gap); min-height: 72px; font-size: 14px; font-weight: 650; line-height: 1.35; }
+.ops-panel > :nth-child(n+3) { border-top: 1px solid #eaf0ec; }
+.ops-panel > button:hover { background: #f3f8f4; }
+.ops-task, .ops-recent { display: grid; gap: 12px; align-items: center; }
+.ops-task { grid-template-columns: auto 1fr auto auto; }
+.ops-task > svg { width: 17px; color: #637b6f; }
+.ops-task strong { font-size: 22px; letter-spacing: -.025em; }
+.ops-symbol { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 11px; color: #196448; background: #e6f4ec; }
+.ops-task.urgent .ops-symbol { color: #b5372a; background: #ffebe7; }
+.ops-task.urgent strong, .ops-danger { color: #ae3026; }
+.ops-task.review .ops-symbol { color: #8d5807; background: #fff3d9; }
+.ops-panel small { display: block; font-size: 12px; font-weight: 500; margin-top: 4px; color: #607269; }
+.ops-recent { grid-template-columns: minmax(0, 1fr) auto minmax(94px, auto); }
+.ops-recent > span:first-child, .ops-item > span { overflow-wrap: anywhere; }
+.ops-recent strong { text-align: right; }
+.ops-state { width: fit-content; text-transform: capitalize; font-size: 12px; padding: 5px 10px; border-radius: 30px; background: #eff2f1; color: #47584f; }
+.ops-state.PAID, .ops-state.REWARD_ELIGIBLE { color: #126445; background: #e6f5ed; }
+.ops-state.PENDING_PAYMENT { color: #895108; background: #fff2d5; }
+.ops-item strong { flex: none; font-size: 13px; }
+.ops-empty { color: #53665d; justify-content: flex-start; padding: 24px var(--gap); }
+.ops-note { font-size: 13px; color: #58695f; }
+.ops-filter-head { margin: 8px 0 20px; }
+.ops-context { font-size: 14px; color: #48564d; }
+.ops-pager { justify-content: flex-end; margin-top: 16px; font-size: 14px; }
+.ops-pager span:first-child { margin-right: auto; }
+.ops-pager button:disabled { opacity: .45; cursor: default; }
+.ops-order-link { border: none; padding: 0; margin-bottom: 6px; background: none; color: #1c5b43; font: inherit; font-weight: 700; cursor: pointer; }
+.admin-shell :is(.admin-table-wrap table,.admin-filters label,.admin-status,.admin-table-wrap th,.admin-bank-review-head span,.admin-bank-review-head small) {
+  font-family: inherit; font-size: 12px; text-transform: none; letter-spacing: normal;
+}
+.admin-shell .admin-table-wrap table { font-size: 14px; }
+.admin-shell .admin-table-wrap td small { font: 500 12px 'Manrope', Arial, sans-serif; }
+.admin-shell .admin-status.bounced, .admin-shell .admin-status.complained, .admin-shell .admin-status.suppressed { background: #ffebe7; color: #ae3026; }
+@media (max-width: 1170px) {
+  .ops-recent { grid-template-columns: 1fr auto; gap: 5px 10px; }
+  .ops-recent span:first-child { grid-row: span 2; }
+  .ops-recent .ops-state { justify-self: end; grid-column: 2; grid-row: 2; }
+  .ops-recent strong { grid-column: 2; grid-row: 1; }
+}
+@media (max-width: 1000px) {
+  .admin-shell .admin-sidebar { padding: 14px 20px 8px; }
+  .admin-shell .admin-sidebar .brand-logo { width: 132px; }
+  .admin-shell .admin-sidebar nav { margin-top: 9px; }
+  .admin-shell .admin-sidebar nav button { width: auto; white-space: nowrap; padding: 9px 13px; gap: 8px; }
+  .admin-shell .admin-profile { display: block; position: absolute; top: 12px; right: 20px; padding: 0; border: 0; }
+  .admin-shell .admin-profile > :not(button) { display: none; }
+  .admin-shell .admin-profile button { min-height: 36px; font-size: 13px; }
+  .admin-shell .admin-topbar { min-height: 88px; }
+}
+@media (max-width: 780px) {
+  .ops-layout { grid-template-columns: minmax(0, 1fr); }
+  .ops-metrics > * { padding: 0 15px !important; }
+  .ops-metrics span { font-size: 13px; gap: 6px; }
+  .ops-metrics span svg { width: 16px; }
+  .ops-metrics button > svg { right: 14px; }
+  .ops-metrics strong { font-size: 26px; }
+}
+@media (max-width: 620px) {
+  .admin-shell .admin-main { padding-inline: 14px; }
+  .admin-shell .admin-sidebar { padding-inline: 14px; }
+  .admin-shell .admin-topbar h1 { font-size: 23px; }
+  .admin-topbar small { font-size: 12px; }
+  .admin-shell .admin-refresh, .ops-filter-head button, .ops-pager button { padding-inline: 11px; font-size: 13px; gap: 6px; }
+  .ops-metrics { padding: 16px 0; grid-template-columns: 1fr 1.18fr; row-gap: 14px; }
+  .ops-metrics > div { grid-row: 2; grid-column: 1/-1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-top: 1px solid #3a594c; padding-top: 12px !important; }
+  .ops-metrics > div strong { margin: 0; font-size: 21px; }
+  .ops-metrics button span svg { display: none; }
+  .ops-metrics strong { margin-top: 6px; font-size: 29px; }
+  .ops-metrics button > svg { bottom: 4px; }
+  .ops-panel header { min-height: 56px; padding-block: 8px; }
+  .ops-panel h2, .ops-filter-head h2 { font-size: 17px; }
+  .ops-panel > button, .ops-panel > .ops-item { min-height: 60px; padding-block: 11px; gap: 8px; }
+  .ops-symbol { width: 33px; height: 33px; }
+  .ops-task strong { font-size: 19px; }
+  .ops-pager { gap: 8px; flex-wrap: wrap; }
+}
+.admin-more { display: none; }
+.admin-payment-row small, .admin-bank-row small { overflow-wrap: anywhere; }
+@media (max-width: 780px) {
+  .admin-shell .admin-sidebar nav { display: grid; grid-template-columns: 1.2fr 1fr 1fr; }
+  .admin-shell .admin-sidebar nav button:nth-of-type(n+3) { display: none; }
+  .admin-shell .admin-sidebar nav button { padding-inline: 6px; justify-content: center; }
+  .admin-more { display: flex; position: relative; align-items: center; justify-content: center; gap: 7px; font-size: 14px; color: #d4e3dc; font-weight: 600; }
+  .admin-more select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  .admin-more:focus-within { outline: 2px solid var(--admin-lime); outline-offset: -3px; }
+}

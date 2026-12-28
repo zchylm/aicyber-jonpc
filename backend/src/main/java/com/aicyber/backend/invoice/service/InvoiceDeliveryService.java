@@ -37,7 +37,9 @@ public class InvoiceDeliveryService {
 
     private void send(SalesInvoice invoice, InvoiceDeliveryAttempt attempt) {
         try {
-            repository.markDeliverySent(attempt.id(), emailSender.send(invoice, attempt.id()));
+            String messageId = emailSender.send(invoice, attempt.id());
+            // A different dispatcher may own the claim. It will record the provider response.
+            if (messageId != null && !messageId.isBlank()) repository.markDeliverySent(attempt.id(), messageId);
         } catch (RuntimeException exception) {
             repository.markDeliveryFailed(attempt.id(), safeMessage(exception));
             throw exception;

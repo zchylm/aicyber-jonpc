@@ -1,7 +1,14 @@
 package com.aicyber.backend.payment.service;
 
+import com.aicyber.backend.order.controller.DeliveryDetailsController;
+import com.aicyber.backend.order.controller.OrderHistoryController;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.web.server.ResponseStatusException;
 import com.aicyber.backend.payment.dto.AdminBankTransferReviewResponse;
 import com.aicyber.backend.payment.dto.BankTransferResponse;
+import com.aicyber.backend.order.dto.OrderReservationResponse;
+import com.aicyber.backend.order.repository.OrderReservationRepository;
+import com.aicyber.backend.order.repository.OrderHistoryRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -29,6 +36,64 @@ class BankTransferWorkflowIntegrationTest {
     @Autowired BankTransferWorkflowService workflow;
     @Autowired BankTransferExpiryService expiryService;
     @Autowired AdminBankTransferService adminService;
+    @Autowired OrderReservationRepository reservations;
+    @Autowired OrderHistoryRepository history;
+    @Autowired DeliveryDetailsController delivery;
+    @Autowired OrderHistoryController orderActions;
+    @Autowired PaymentService payments;
+
+    @Test
+    void changingFromPickupToMetroRequiresClosingTheExactAttemptAndRepricesTheOrder() {
+        isolateRewardProgram();
+        UUID user = user("CUSTOMER");
+        String reference = cartRequest(user);
+        var auth = new UsernamePasswordAuthenticationToken(user.toString(), null, List.of());
+        var pickup = new DeliveryDetailsController.DeliveryDetails("PICKUP", "Buyer", "0400000000", "", null, "", "", "");
+        var metro = new DeliveryDetailsController.DeliveryDetails("Buyer", "0400000000", "2 Test Street", null, "Melbourne", "VIC", "3000");
+        delivery.save(auth, reference, pickup);
+        var first = workflow.create(user, reference, "pickup");
+        assertEquals(0, first.shippingFeeCents());
+        assertEquals(first.paymentId(), delivery.get(auth, reference).getBody().activePaymentId());
+        assertThrows(ResponseStatusException.class, () -> delivery.save(auth, reference, metro));
+        assertThrows(IllegalStateException.class, () -> payments.createStripe(user, reference, "stripe", OffsetDateTime.now().plusMinutes(30)));
+        orderActions.closePayment(auth, first.paymentId());
+        delivery.save(auth, reference, metro);
+        var next = workflow.create(user, reference, "metro");
+        assertEquals(first.orderId(), next.orderId());
+        assertEquals(first.amountCents() + 2500, next.amountCents());
+        assertEquals(2500, next.shippingFeeCents());
+        assertEquals("2 Test Street", value("SELECT address_line_1 FROM sales_order_delivery WHERE sales_order_id = ?", next.orderId()));
+        orderActions.closePayment(auth, first.paymentId());
+        assertEquals(new OrderReservationResponse(true, true), reservations.find(next.orderId()));
+        workflow.reportTransferred(user, next.paymentId());
+        assertThrows(ResponseStatusException.class, () -> orderActions.closePayment(auth, next.paymentId()));
+        assertEquals("PROCESSING", value("SELECT status FROM payments WHERE id = ?", next.paymentId()));
+    }
+
+    @Test
+    void sameFeeAddressChangeAndReturnToPickupKeepOneOrderAndOneFinalInvoiceLocation() {
+        isolateRewardProgram();
+        UUID customer = user("CUSTOMER");
+        String reference = cartRequest(customer);
+        var auth = new UsernamePasswordAuthenticationToken(customer.toString(), null, List.of());
+        var original = workflow.create(customer, reference, "first");
+        orderActions.closePayment(auth, original.paymentId());
+        var updated = new DeliveryDetailsController.DeliveryDetails("Buyer", "0400000000", "5 New St", null, "Melbourne", "VIC", "3000");
+        delivery.save(auth, reference, updated);
+        var second = workflow.create(customer, reference, "address");
+        assertEquals(original.amountCents(), second.amountCents());
+        assertEquals("5 New St", value("SELECT address_line_1 FROM sales_order_delivery WHERE sales_order_id = ?", original.orderId()));
+        orderActions.closePayment(auth, second.paymentId());
+        delivery.save(auth, reference, new DeliveryDetailsController.DeliveryDetails("PICKUP", "Buyer", "0400000000", "", null, "", "", ""));
+        var pickup = workflow.create(customer, reference, "collect");
+        assertEquals(original.orderId(), pickup.orderId());
+        assertEquals(original.amountCents() - 2500, pickup.amountCents());
+        assertEquals(0, pickup.shippingFeeCents());
+        workflow.reportTransferred(customer, pickup.paymentId());
+        var paid = workflow.confirm(user("ADMIN"), pickup.paymentId(), "QA-PICKUP", OffsetDateTime.now().minusMinutes(1), "Matched");
+        assertEquals("West Melbourne VIC 3003", value("SELECT buyer_location FROM sales_invoices WHERE id = ?", paid.invoiceId()));
+        assertThrows(ResponseStatusException.class, () -> delivery.save(auth, reference, updated));
+    }
 
     @Test
     void adminConfirmationSettlesExactlyOnceAndAssignsFounderPosition() {
@@ -125,23 +190,29 @@ class BankTransferWorkflowIntegrationTest {
 
     @Test
     void expiredUnreportedTransferReleasesReservationAndAllowsANewAttempt() {
+        isolateRewardProgram();
         UUID customerId = user("CUSTOMER");
         String requestReference = cartRequest(customerId);
         BankTransferResponse payment = workflow.create(customerId, requestReference, "expires");
+        assertEquals(new OrderReservationResponse(true, true), reservations.find(payment.orderId()));
         jdbc.update("UPDATE payments SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1 minute' WHERE id = ?", payment.paymentId());
         expiryService.expireDue();
 
         assertEquals("CANCELLED", value("SELECT status FROM payments WHERE id = ?", payment.paymentId()));
         assertEquals("PENDING_PAYMENT", value("SELECT status FROM sales_orders WHERE id = ?", payment.orderId()));
         assertEquals(0L, count("SELECT COUNT(*) FROM system_sale_reservations WHERE sales_order_id = ?", payment.orderId()));
+        assertEquals(new OrderReservationResponse(false, false), reservations.find(payment.orderId()));
+        assertEquals(new OrderReservationResponse(false, false), history.findAllByUserId(customerId).get(0).reservations());
         assertThrows(IllegalStateException.class, () -> workflow.reportTransferred(customerId, payment.paymentId()));
         BankTransferResponse retry = workflow.create(customerId, requestReference, "retry");
         assertNotEquals(payment.paymentId(), retry.paymentId());
         assertEquals("CREATED", retry.status());
+        assertEquals(new OrderReservationResponse(true, true), reservations.find(payment.orderId()));
     }
 
     @Test
     void aReportedTransferStaysReservedAndRepeatedReportsDoNotCreateMoreReviewItems() {
+        isolateRewardProgram();
         UUID customerId = user("CUSTOMER");
         String requestReference = cartRequest(customerId);
         BankTransferResponse payment = workflow.create(customerId, requestReference, "reported-hold");
@@ -153,6 +224,8 @@ class BankTransferWorkflowIntegrationTest {
 
         assertEquals("PROCESSING", value("SELECT status FROM payments WHERE id = ?", payment.paymentId()));
         assertEquals(reported.customerReportedAt(), repeated.customerReportedAt());
+        assertEquals(1L, count("SELECT COUNT(*) FROM system_sale_reservations WHERE sales_order_id = ? AND expires_at > CURRENT_TIMESTAMP + INTERVAL '7 days'", payment.orderId()));
+        assertEquals(1L, count("SELECT COUNT(*) FROM reward_commitments WHERE order_id = ? AND reservation_expires_at > CURRENT_TIMESTAMP + INTERVAL '7 days'", payment.orderId()));
         assertEquals(1L, count("SELECT COUNT(*) FROM system_sale_reservations WHERE sales_order_id = ?", payment.orderId()));
         assertEquals(1L, adminService.reviewQueue().stream()
                 .filter(item -> item.paymentId().equals(payment.paymentId())).count());

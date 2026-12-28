@@ -54,14 +54,14 @@ public class PaymentRepository {
         return findByOrderAndKey(order.id(), idempotencyKey).orElseThrow();
     }
 
-    public Payment createStripe(SalesOrder order, String paymentReference, String idempotencyKey) {
+    public Payment createStripe(SalesOrder order, String paymentReference, String idempotencyKey, OffsetDateTime expiresAt) {
         UUID paymentId = UUID.randomUUID();
         jdbcTemplate.update(
                 "INSERT INTO payments " +
-                        "(id, order_id, payment_reference, provider, amount_cents, currency, status, idempotency_key) " +
-                        "VALUES (?, ?, ?, 'STRIPE', ?, ?, 'CREATED', ?) " +
+                        "(id, order_id, payment_reference, provider, amount_cents, currency, status, idempotency_key, expires_at) " +
+                        "VALUES (?, ?, ?, 'STRIPE', ?, ?, 'CREATED', ?, ?) " +
                         "ON CONFLICT (order_id, idempotency_key) DO NOTHING",
-                paymentId, order.id(), paymentReference, order.amountCents(), order.currency(), idempotencyKey
+                paymentId, order.id(), paymentReference, order.amountCents(), order.currency(), idempotencyKey, expiresAt
         );
         return findByOrderAndKey(order.id(), idempotencyKey).orElseThrow();
     }
@@ -70,8 +70,8 @@ public class PaymentRepository {
         int updated = jdbcTemplate.update(
                 "UPDATE payments SET provider_checkout_session_id = ?, updated_at = CURRENT_TIMESTAMP " +
                         "WHERE id = ? AND provider = 'STRIPE' AND status = 'CREATED' " +
-                        "AND provider_checkout_session_id IS NULL",
-                checkoutSessionId, paymentId
+                        "AND (provider_checkout_session_id IS NULL OR provider_checkout_session_id = ?)",
+                checkoutSessionId, paymentId, checkoutSessionId
         );
         requireSingleUpdate(updated, "Stripe Checkout session could not be attached");
         return findById(paymentId).orElseThrow();
@@ -89,22 +89,15 @@ public class PaymentRepository {
         return query("WHERE p.provider = 'STRIPE' AND p.provider_checkout_session_id = ?", checkoutSessionId);
     }
 
-    public Optional<Payment> findActiveBankTransferByBuildRequest(UUID userId, String requestReference) {
-        return query("JOIN build_requests b ON b.id = s.build_request_id " +
-                "WHERE s.user_id = ? AND b.request_reference = ? AND p.provider = 'BANK_TRANSFER' " +
-                "AND p.status IN ('CREATED', 'PROCESSING') ORDER BY p.created_at DESC LIMIT 1",
-                userId, requestReference);
-    }
-
-    public Optional<Payment> findActiveStripeByBuildRequest(UUID userId, String requestReference) {
-        return query("JOIN build_requests b ON b.id = s.build_request_id " +
-                        "WHERE s.user_id = ? AND b.request_reference = ? AND p.provider = 'STRIPE' " +
-                        "AND p.status IN ('CREATED', 'PROCESSING') ORDER BY p.created_at DESC LIMIT 1",
-                userId, requestReference);
+    public Optional<Payment> existingAttempt(UUID orderId, String key) {
+        return query("""
+                WHERE p.order_id = ? AND (p.status IN ('CREATED', 'PROCESSING', 'SUCCEEDED') OR p.idempotency_key = ?)
+                ORDER BY (p.status = 'SUCCEEDED') DESC, (p.status IN ('CREATED', 'PROCESSING')) DESC LIMIT 1
+                """, orderId, key);
     }
 
     public Optional<Payment> lockOwned(UUID paymentId, UUID userId) {
-        return query("WHERE p.id = ? AND s.user_id = ? FOR UPDATE OF p, s", paymentId, userId);
+        return query("WHERE p.id = ? AND s.user_id = ? FOR UPDATE OF s, p", paymentId, userId);
     }
 
     public Optional<Payment> findOwned(UUID paymentId, UUID userId) {
@@ -112,18 +105,41 @@ public class PaymentRepository {
     }
 
     public Optional<Payment> lock(UUID paymentId) {
-        return query("WHERE p.id = ? FOR UPDATE OF p, s", paymentId);
+        return query("WHERE p.id = ? FOR UPDATE OF s, p", paymentId);
     }
 
     public Payment markCustomerReported(UUID paymentId) {
         int updated = jdbcTemplate.update(
                 "UPDATE payments SET status = 'PROCESSING', customer_reported_at = CURRENT_TIMESTAMP, " +
                         "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND provider = 'BANK_TRANSFER' " +
-                        "AND status = 'CREATED' AND expires_at > CURRENT_TIMESTAMP",
+                        "AND status = 'CREATED' AND expires_at > clock_timestamp()",
                 paymentId
         );
         requireSingleUpdate(updated, "Bank transfer is no longer awaiting confirmation");
+        holdForReview(paymentId);
         return findById(paymentId).orElseThrow();
+    }
+
+    // PROCESSING ends on an explicit settlement decision, not the initial checkout deadline.
+    private void holdForReview(UUID paymentId) {
+        // Never revive a hold that another checkout may already have used.
+        int reserved = jdbcTemplate.update("""
+                UPDATE system_sale_reservations SET expires_at = 'infinity'
+                WHERE sales_order_id = (SELECT order_id FROM payments WHERE id = ?)
+                  AND expires_at > clock_timestamp()
+                """, paymentId);
+        Integer expected = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM build_request_system_items i
+                JOIN sales_orders s ON s.build_request_id = i.build_request_id
+                JOIN payments p ON p.order_id = s.id WHERE p.id = ?
+                """, Integer.class, paymentId);
+        if (expected == null || reserved != expected) {
+            throw new IllegalStateException("Stock hold has expired. Contact support before paying again.");
+        }
+        jdbcTemplate.update("""
+                UPDATE reward_commitments SET reservation_expires_at = 'infinity'
+                WHERE order_id = (SELECT order_id FROM payments WHERE id = ?) AND status = 'PROCESSING'
+                """, paymentId);
     }
 
     public Payment markBankSucceeded(
@@ -178,15 +194,16 @@ public class PaymentRepository {
 
     public List<Payment> findExpiredBankTransfers() {
         return queryMany("WHERE p.provider = 'BANK_TRANSFER' AND p.status = 'CREATED' " +
-                "AND p.expires_at <= CURRENT_TIMESTAMP ORDER BY p.expires_at LIMIT 100");
+                "AND p.expires_at <= CURRENT_TIMESTAMP ORDER BY p.expires_at LIMIT 100 FOR UPDATE OF s, p SKIP LOCKED");
     }
 
-    public void cancelExpired(UUID paymentId) {
-        jdbcTemplate.update(
+    public boolean cancelExpired(UUID paymentId) {
+        return jdbcTemplate.update(
                 "UPDATE payments SET status = 'CANCELLED', failure_reason = 'Bank transfer window expired', " +
-                        "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND provider = 'BANK_TRANSFER' AND status = 'CREATED'",
+                        "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND provider = 'BANK_TRANSFER' AND status = 'CREATED' " +
+                        "AND expires_at <= CURRENT_TIMESTAMP",
                 paymentId
-        );
+        ) == 1;
     }
 
     public Payment markSucceeded(UUID paymentId) {
@@ -201,11 +218,13 @@ public class PaymentRepository {
     }
 
     public Payment markStripeProcessing(UUID paymentId) {
-        jdbcTemplate.update(
+        int updated = jdbcTemplate.update(
                 "UPDATE payments SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP " +
                         "WHERE id = ? AND provider = 'STRIPE' AND status = 'CREATED'",
                 paymentId
         );
+        requireSingleUpdate(updated, "Stripe checkout is no longer awaiting confirmation");
+        holdForReview(paymentId);
         return findById(paymentId).orElseThrow();
     }
 
@@ -238,6 +257,13 @@ public class PaymentRepository {
         );
         requireSingleUpdate(updated, "Stripe payment was not ready to cancel");
         return findById(paymentId).orElseThrow();
+    }
+
+    public boolean hasNewerAttempt(UUID orderId, UUID paymentId) {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = ? AND p.id <> ?
+                    AND p.created_at >= (SELECT created_at FROM payments WHERE id = ?))
+                """, Boolean.class, orderId, paymentId, paymentId));
     }
 
     public boolean hasOtherActiveAttempt(UUID orderId, UUID excludedPaymentId) {

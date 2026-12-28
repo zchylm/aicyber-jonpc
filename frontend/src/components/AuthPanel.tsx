@@ -61,7 +61,7 @@ function AuthPanel({ onAuthChange }: AuthPanelProps) {
   const verificationHandledRef = useRef(false);
   const orderDeepLinkHandledRef = useRef(false);
   const accountEntryRef = useRef<HTMLDivElement>(null);
-  const { open: openAccountPanel, close: closeAccountPanel } = useHistoryPanel("account", isOpen, setIsOpen);
+  const { open: openAccountPanel, close: closeAccountPanel, dismiss: dismissAccountPanel } = useHistoryPanel("account", isOpen, setIsOpen);
   const { open: openBuildsPanel, close: closeBuildsPanel, dismiss: dismissBuildsPanel } = useHistoryPanel("saved-builds", isBuildsOpen, setIsBuildsOpen);
   const { open: openOrdersPanel, close: closeOrdersPanel, dismiss: dismissOrdersPanel } = useHistoryPanel("orders", isOrdersOpen, setIsOrdersOpen);
 
@@ -177,7 +177,8 @@ function AuthPanel({ onAuthChange }: AuthPanelProps) {
 
   useEffect(() => {
     if (!user || !initialOrderReference || orderDeepLinkHandledRef.current || orders.length === 0) return;
-    const matchingOrder = orders.find((order) => order.orderReference === initialOrderReference);
+    const matchingOrder = orders.find((order) => order.orderReference === initialOrderReference
+      || order.requestReference === initialOrderReference);
     if (!matchingOrder) return;
     orderDeepLinkHandledRef.current = true;
     const url = new URL(window.location.href);
@@ -273,7 +274,10 @@ function AuthPanel({ onAuthChange }: AuthPanelProps) {
       setRecoveryNotice(null);
       window.dispatchEvent(new CustomEvent("jonpc:authenticated"));
       setPassword("");
-      closeAccountPanel();
+      // Do not navigate back over the checkout panel that restores the Stripe return.
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("stripe_result") && params.has("stripe_payment")) dismissAccountPanel();
+      else closeAccountPanel();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to complete this request.");
     } finally {
@@ -531,7 +535,7 @@ function customerOrderState(order: OrderHistoryItem): { label: string; tone: str
   if (order.fulfilment?.status === "DELIVERED") return { label: "Delivered · confirm receipt", tone: "processing" };
   if (order.fulfilment?.status === "DISPATCHED") return { label: "Dispatched", tone: "ready" };
   if (order.fulfilment?.status === "PREPARING" && (order.paymentStatus === "SUCCEEDED" || order.orderStatus === "PAID")) return { label: "Preparing", tone: "processing" };
-  if (order.paymentStatus === "CANCELLED") return { label: "Payment window expired", tone: "neutral" };
+  if (order.paymentStatus === "CANCELLED") return { label: "Payment cancelled", tone: "neutral" };
   if (order.paymentStatus === "SUCCEEDED" || order.orderStatus === "PAID") return { label: "Paid", tone: "success" };
   if (order.paymentStatus === "FAILED") return { label: "Payment failed", tone: "failed" };
   if (order.paymentStatus === "PROCESSING") return { label: "Payment under review", tone: "processing" };
@@ -627,6 +631,10 @@ function OrderDetails({ order }: { order: OrderHistoryItem }) {
         <div><span>Build request</span><strong>{order.requestReference}</strong></div>
         {order.invoiceId && order.invoiceNumber && <div><span>Tax invoice</span><InvoiceDownloadButton invoiceId={order.invoiceId} invoiceNumber={order.invoiceNumber} /></div>}
         {(order.paymentStatus === "SUCCEEDED" || order.orderStatus === "PAID") && <div><span>Dispatch commitment</span><strong>7–14 business days</strong></div>}
+        {order.orderStatus === "PENDING_PAYMENT" && order.reservations && <>
+          <div><span>Stock reservation</span><strong>{order.reservations.stockReserved ? "Reserved" : "No active reservation"}</strong></div>
+          <div><span>Founder place</span><strong>{order.reservations.founderReserved ? "Reserved" : "No active reservation"}</strong></div>
+        </>}
       </div>
       {order.salesOrderId && order.fulfilment && <DeliveryProgress order={order} />}
       {quotePending && order.quoteTotalCents != null && <div className="order-quote-summary"><div><span>Final quote</span><strong>${(order.quoteTotalCents / 100).toLocaleString("en-AU")} incl. GST</strong></div>{order.quoteValidUntil && <small>Valid until {formatOrderDate(order.quoteValidUntil)}</small>}{order.quoteNote && <p>{order.quoteNote}</p>}<em>Build & dispatch · 7–14 business days after cleared payment</em></div>}

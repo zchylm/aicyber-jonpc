@@ -129,7 +129,8 @@ public class StripeJavaCheckoutGateway implements StripeCheckoutGateway {
     }
 
     private CheckoutSession map(Session session) {
-        return new CheckoutSession(session.getId(), session.getUrl(), session.getStatus(), session.getPaymentStatus(), session.getPaymentIntent());
+        return new CheckoutSession(session.getId(), session.getUrl(), session.getStatus(), session.getPaymentStatus(),
+                session.getPaymentIntent(), session.getAmountTotal(), session.getCurrency());
     }
 
     private String money(long cents) {

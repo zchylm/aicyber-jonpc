@@ -1,6 +1,7 @@
 package com.aicyber.backend.invoice.service;
 
 import com.aicyber.backend.invoice.config.InvoiceBusinessDetails;
+import com.aicyber.backend.invoice.email.InvoiceEmailSender;
 import com.aicyber.backend.invoice.model.GstBreakdown;
 import com.aicyber.backend.invoice.model.InvoiceLine;
 import com.aicyber.backend.invoice.model.InvoiceSource;
@@ -31,17 +32,20 @@ public class InvoiceService {
     private final GstCalculator gstCalculator;
     private final InvoicePdfRenderer pdfRenderer;
     private final InvoiceBusinessDetails business;
+    private final InvoiceEmailSender emailSender;
 
     public InvoiceService(
             InvoiceRepository repository,
             GstCalculator gstCalculator,
             InvoicePdfRenderer pdfRenderer,
-            InvoiceBusinessDetails business
+            InvoiceBusinessDetails business,
+            InvoiceEmailSender emailSender
     ) {
         this.repository = repository;
         this.gstCalculator = gstCalculator;
         this.pdfRenderer = pdfRenderer;
         this.business = business;
+        this.emailSender = emailSender;
     }
 
     @Transactional
@@ -62,46 +66,38 @@ public class InvoiceService {
         String invoiceNumber = repository.nextInvoiceNumber(issuedAt.getYear());
         GstBreakdown amounts = gstCalculator.fromGstInclusiveTotal(source.paymentAmountCents());
         List<InvoiceRepository.OrderSystemLine> systemLines = repository.systemLines(orderId);
-        List<InvoiceLine> lines = new ArrayList<>();
+        record Item(String sku, String description, int quantity, long gross) {}
+        List<Item> items = new ArrayList<>();
         if (systemLines.isEmpty()) {
-            GstBreakdown productAmounts = gstCalculator.fromGstInclusiveTotal(source.productSubtotalCents());
-            lines.add(new InvoiceLine(
-                    UUID.randomUUID(), 1, source.systemSku(),
-                    source.systemName() == null ? description(source.direction()) : source.systemName(), 1,
-                    productAmounts.subtotalExGstCents(), GST_RATE_BASIS_POINTS, productAmounts.gstCents(),
-                    productAmounts.totalCents(), true
-            ));
+            items.add(new Item(source.systemSku(),
+                    source.systemName() == null ? description(source.direction()) : source.systemName(),
+                    1, source.productSubtotalCents()));
         } else {
             long lineTotal = systemLines.stream().mapToLong(InvoiceRepository.OrderSystemLine::lineTotalCents).sum();
             if (lineTotal != source.productSubtotalCents())
                 throw new IllegalStateException("Shopping bag total does not match the successful payment");
-            java.util.concurrent.atomic.AtomicInteger lineNumber = new java.util.concurrent.atomic.AtomicInteger(1);
-            lines.addAll(systemLines.stream().map(item -> {
-                GstBreakdown lineAmounts = gstCalculator.fromGstInclusiveTotal(item.lineTotalCents());
-                long unitExGst = Math.round((double) lineAmounts.subtotalExGstCents() / item.quantity());
-                return new InvoiceLine(UUID.randomUUID(), lineNumber.getAndIncrement(), item.sku(), item.name(),
-                        item.quantity(), unitExGst, GST_RATE_BASIS_POINTS, lineAmounts.gstCents(),
-                        lineAmounts.totalCents(), true);
-            }).toList());
+            for (var item : systemLines) {
+                items.add(new Item(item.sku(), item.name(), item.quantity(), item.lineTotalCents()));
+            }
         }
         if (source.shippingFeeCents() > 0) {
-            GstBreakdown shippingAmounts = gstCalculator.fromGstInclusiveTotal(source.shippingFeeCents());
-            lines.add(new InvoiceLine(
-                    UUID.randomUUID(), lines.size() + 1, "DELIVERY-MEL-METRO", "Melbourne metro delivery", 1,
-                    shippingAmounts.subtotalExGstCents(), GST_RATE_BASIS_POINTS, shippingAmounts.gstCents(),
-                    shippingAmounts.totalCents(), true
-            ));
+            items.add(new Item("DELIVERY-MEL-METRO", "Melbourne metro delivery", 1, source.shippingFeeCents()));
         }
         if (source.discountCents() > 0) {
-            GstBreakdown discountAmounts = gstCalculator.fromGstInclusiveTotal(source.discountCents());
-            lines.add(new InvoiceLine(
-                    UUID.randomUUID(), lines.size() + 1, "FOUNDER-5-OFF", "Founder 5% Discount", 1,
-                    -discountAmounts.subtotalExGstCents(), GST_RATE_BASIS_POINTS, -discountAmounts.gstCents(),
-                    -discountAmounts.totalCents(), true
-            ));
+            items.add(new Item("FOUNDER-5-OFF", "Founder 5% Discount", 1, -source.discountCents()));
         }
-        if (lines.stream().mapToLong(InvoiceLine::lineTotalCents).sum() != source.paymentAmountCents()) {
+        if (items.stream().mapToLong(Item::gross).sum() != source.paymentAmountCents()) {
             throw new IllegalStateException("Invoice lines do not match the successful payment");
+        }
+        long[] gst = gstCalculator.allocateGst(items.stream().map(Item::gross).toList(), amounts.gstCents());
+        List<InvoiceLine> lines = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            Item item = items.get(i);
+            long unitExGst = java.math.BigDecimal.valueOf(item.gross() - gst[i])
+                    .divide(java.math.BigDecimal.valueOf(item.quantity()), 0, java.math.RoundingMode.HALF_UP)
+                    .longValueExact();
+            lines.add(new InvoiceLine(UUID.randomUUID(), i + 1, item.sku(), item.description(),
+                    item.quantity(), unitExGst, GST_RATE_BASIS_POINTS, gst[i], item.gross(), true));
         }
         SalesInvoice draft = invoice(
                 source, invoiceNumber, issuedAt, amounts, lines, null, null
@@ -110,7 +106,8 @@ public class InvoiceService {
         SalesInvoice issued = invoice(
                 source, invoiceNumber, issuedAt, amounts, lines, pdf, sha256(pdf)
         );
-        repository.create(issued);
+        var attempt = repository.create(issued);
+        emailSender.prepare(issued, attempt.id());
         return issued;
     }
 

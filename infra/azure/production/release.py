@@ -39,7 +39,7 @@ def validate(files):
 def check_results(path):
     report = json.loads(path.read_text())
     stats = report['stats']
-    if (report.get('errors') or stats['expected'] < 35 or
+    if (report.get('errors') or stats['expected'] < 48 or
             any(stats[k] for k in ('skipped', 'flaky', 'unexpected'))):
         raise ValueError('Storefront results incomplete, skipped, flaky or failed')
     print(f"{stats['expected']} storefront checks passed")

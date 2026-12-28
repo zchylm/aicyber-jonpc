@@ -39,7 +39,7 @@ class StripePaymentWorkflowServiceIntegrationTest {
         UUID userId = createUser();
         String requestReference = createBuildRequest(userId, 3_299);
         when(stripe.create(any(), anyString(), anyLong())).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_jonpc", "https://checkout.stripe.test/session", "open", "unpaid", null)
+                new StripeCheckoutGateway.CheckoutSession("cs_test_jonpc", "https://checkout.stripe.test/session", "open", "unpaid", null, null, null)
         );
 
         StripePaymentResponse checkout = service.create(userId, requestReference, "stripe-attempt-1");
@@ -71,7 +71,7 @@ class StripePaymentWorkflowServiceIntegrationTest {
         UUID userId = createUser();
         String requestReference = createBuildRequest(userId, 1_899);
         when(stripe.create(any(), anyString(), anyLong())).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_wrong_amount", "https://checkout.stripe.test/session", "open", "unpaid", null)
+                new StripeCheckoutGateway.CheckoutSession("cs_test_wrong_amount", "https://checkout.stripe.test/session", "open", "unpaid", null, null, null)
         );
         StripePaymentResponse checkout = service.create(userId, requestReference, "stripe-attempt-2");
         when(stripe.parseWebhook("payload", "signature")).thenReturn(new StripeCheckoutGateway.CheckoutEvent(
@@ -93,11 +93,11 @@ class StripePaymentWorkflowServiceIntegrationTest {
         UUID userId = createUser();
         String requestReference = createBuildRequest(userId, 2_799);
         when(stripe.create(any(), anyString(), anyLong())).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_return", "https://checkout.stripe.test/session", "open", "unpaid", null)
+                new StripeCheckoutGateway.CheckoutSession("cs_test_return", "https://checkout.stripe.test/session", "open", "unpaid", null, null, null)
         );
         StripePaymentResponse checkout = service.create(userId, requestReference, "stripe-return-attempt");
         when(stripe.retrieve("cs_test_return")).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_return", null, "complete", "paid", "pi_test_return")
+                new StripeCheckoutGateway.CheckoutSession("cs_test_return", null, "complete", "paid", "pi_test_return", 268405L, "aud")
         );
 
         StripePaymentResponse confirmed = service.status(userId, checkout.paymentId());
@@ -115,11 +115,11 @@ class StripePaymentWorkflowServiceIntegrationTest {
         UUID userId = createUser();
         String requestReference = createBuildRequest(userId, 1_899);
         when(stripe.create(any(), anyString(), anyLong())).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_expired", "https://checkout.stripe.test/session", "open", "unpaid", null)
+                new StripeCheckoutGateway.CheckoutSession("cs_test_expired", "https://checkout.stripe.test/session", "open", "unpaid", null, null, null)
         );
         StripePaymentResponse checkout = service.create(userId, requestReference, "stripe-expired-attempt");
         when(stripe.retrieve("cs_test_expired")).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_expired", null, "expired", "unpaid", null)
+                new StripeCheckoutGateway.CheckoutSession("cs_test_expired", null, "expired", "unpaid", null, null, null)
         );
 
         StripePaymentResponse expired = service.status(userId, checkout.paymentId());
@@ -135,22 +135,46 @@ class StripePaymentWorkflowServiceIntegrationTest {
         UUID userId = createUser();
         String requestReference = createBuildRequest(userId, 2_799);
         when(stripe.create(any(), anyString(), anyLong())).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_late_paid", "https://checkout.stripe.test/session", "open", "unpaid", null)
+                new StripeCheckoutGateway.CheckoutSession("cs_test_late_paid", "https://checkout.stripe.test/session", "open", "unpaid", null, null, null)
         );
         StripePaymentResponse checkout = service.create(userId, requestReference, "stripe-late-paid-attempt");
         when(stripe.retrieve("cs_test_late_paid")).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_late_paid", null, "expired", "unpaid", null)
+                new StripeCheckoutGateway.CheckoutSession("cs_test_late_paid", null, "expired", "unpaid", null, null, null)
         );
         assertEquals("CANCELLED", service.status(userId, checkout.paymentId()).status());
 
         when(stripe.retrieve("cs_test_late_paid")).thenReturn(
-                new StripeCheckoutGateway.CheckoutSession("cs_test_late_paid", null, "complete", "paid", "pi_test_late_paid")
+                new StripeCheckoutGateway.CheckoutSession("cs_test_late_paid", null, "complete", "paid", "pi_test_late_paid", 268405L, "aud")
         );
         StripePaymentResponse recovered = service.status(userId, checkout.paymentId());
 
         assertEquals("SUCCEEDED", recovered.status());
         assertEquals("JOINED", recovered.rewardState());
         assertEquals(1L, count("SELECT COUNT(*) FROM reward_commitments WHERE order_id = ?", checkout.orderId()));
+    }
+
+    @Test
+    void completedUnpaidSessionWaitsForAsyncSettlementAndIgnoresStaleExpiry() {
+        isolateRewardProgram();
+        UUID user = createUser();
+        String request = createBuildRequest(user, 2799);
+        var pending = new StripeCheckoutGateway.CheckoutSession("cs_async", null, "complete", "unpaid", null, 268405L, "aud");
+        when(stripe.create(any(), anyString(), anyLong())).thenReturn(pending);
+        var checkout = service.create(user, request, "delayed");
+        assertEquals("PROCESSING", checkout.status());
+        when(stripe.parseWebhook("old", "signature")).thenReturn(new StripeCheckoutGateway.CheckoutEvent(
+                "evt_old", "checkout.session.expired", "cs_async", "unpaid", null, checkout.amountCents(), "aud"));
+        service.handleWebhook("old", "signature");
+        assertEquals("PROCESSING", value("SELECT status FROM payments WHERE id = ?", checkout.paymentId(), String.class));
+        when(stripe.retrieve("cs_async")).thenReturn(
+                new StripeCheckoutGateway.CheckoutSession("cs_async", null, "complete", "paid", "pi_async", 1L, "aud"));
+        assertThrows(IllegalStateException.class, () -> service.status(user, checkout.paymentId()));
+        assertEquals(0L, count("SELECT COUNT(*) FROM sales_invoices WHERE sales_order_id = ?", checkout.orderId()));
+        when(stripe.parseWebhook("success", "signature")).thenReturn(new StripeCheckoutGateway.CheckoutEvent(
+                "evt_ok", "checkout.session.async_payment_succeeded", "cs_async", "paid", "pi_async", checkout.amountCents(), "aud"));
+        service.handleWebhook("success", "signature");
+        service.handleWebhook("success", "signature");
+        assertEquals(1L, count("SELECT COUNT(*) FROM sales_invoices WHERE sales_order_id = ?", checkout.orderId()));
     }
 
     private UUID createUser() {

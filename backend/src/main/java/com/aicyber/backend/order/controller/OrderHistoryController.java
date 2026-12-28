@@ -68,6 +68,32 @@ public class OrderHistoryController {
         return fulfilment.reportIssue(orderId, userId(authentication), request.summary());
     }
 
+    @PostMapping("/payments/{paymentId}/close")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Transactional
+    public void closePayment(Authentication authentication, @PathVariable UUID paymentId) {
+        UUID customerId = userId(authentication);
+        UUID orderId = jdbc.query("""
+                SELECT s.id FROM sales_orders s JOIN payments p ON p.order_id = s.id
+                WHERE p.id = ? AND s.user_id = ? AND s.status = 'PENDING_PAYMENT' FOR UPDATE OF s
+                """, (rs, row) -> rs.getObject(1, UUID.class), paymentId, customerId).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Pending order not found"));
+        PaymentState attempt = jdbc.queryForObject("""
+                SELECT provider, status, provider_checkout_session_id, expires_at <= CURRENT_TIMESTAMP FROM payments WHERE id = ? FOR UPDATE
+                """, (rs, row) -> new PaymentState(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBoolean(4)), paymentId);
+        if ("CANCELLED".equals(attempt.status())) return;
+        if (!"CREATED".equals(attempt.status())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Please check the payment status in My Orders.");
+        }
+        validateCancellation(attempt);
+        jdbc.update("""
+                UPDATE payments SET status = 'CANCELLED', failure_reason = 'Closed by customer', updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """, paymentId);
+        jdbc.update("DELETE FROM system_sale_reservations WHERE sales_order_id = ?", orderId);
+        founderDiscounts.release(orderId);
+    }
+
     @PostMapping("/requests/{requestId}/cancel")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
@@ -85,9 +111,9 @@ public class OrderHistoryController {
             if (!"PENDING_PAYMENT".equals(order.status()))
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "A paid order cannot be cancelled here");
             List<PaymentState> paymentStates = jdbc.query("""
-                    SELECT provider, status, provider_checkout_session_id FROM payments
+                    SELECT provider, status, provider_checkout_session_id, expires_at <= CURRENT_TIMESTAMP FROM payments
                     WHERE order_id = ? ORDER BY created_at DESC FOR UPDATE
-                    """, (rs, row) -> new PaymentState(rs.getString(1), rs.getString(2), rs.getString(3)), order.id());
+                    """, (rs, row) -> new PaymentState(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBoolean(4)), order.id());
             for (PaymentState payment : paymentStates) validateCancellation(payment);
             jdbc.update("UPDATE payments SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND status IN ('CREATED', 'FAILED')", order.id());
             jdbc.update("DELETE FROM system_sale_reservations WHERE sales_order_id = ?", order.id());
@@ -98,19 +124,27 @@ public class OrderHistoryController {
     }
 
     private record OrderState(UUID id, String status) {}
-    private record PaymentState(String provider, String status, String checkoutSessionId) {}
+    private record PaymentState(String provider, String status, String checkoutSessionId, boolean expired) {}
 
     private void validateCancellation(PaymentState payment) {
         if ("MOCK".equals(payment.provider()) && List.of("CREATED", "FAILED", "CANCELLED").contains(payment.status())) return;
-        if ("BANK_TRANSFER".equals(payment.provider()) && List.of("CREATED", "CANCELLED").contains(payment.status())) return;
+        if ("BANK_TRANSFER".equals(payment.provider()) && List.of("CREATED", "FAILED", "CANCELLED").contains(payment.status())) return;
         if ("STRIPE".equals(payment.provider()) && List.of("FAILED", "CANCELLED").contains(payment.status())) return;
         if ("STRIPE".equals(payment.provider()) && "CREATED".equals(payment.status())) {
-            if (payment.checkoutSessionId() == null) return;
+            if (payment.checkoutSessionId() == null) {
+                // A create request may still be in flight or its response may have been lost.
+                if (payment.expired()) return;
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Stripe is still preparing checkout. Please try again later.");
+            }
             StripeCheckoutGateway.CheckoutSession session = stripe.retrieve(payment.checkoutSessionId());
             if ("paid".equals(session.paymentStatus()) || "complete".equals(session.status())) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Stripe has already completed this payment");
             }
-            if ("open".equals(session.status())) stripe.expire(payment.checkoutSessionId());
+            if ("open".equals(session.status())) session = stripe.expire(payment.checkoutSessionId());
+            if (!"expired".equals(session.status()) || !"unpaid".equals(session.paymentStatus())
+                    || !payment.checkoutSessionId().equals(session.id())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Stripe has not confirmed cancellation. Check My Orders.");
+            }
             return;
         }
         throw new ResponseStatusException(HttpStatus.CONFLICT, "This payment cannot be cancelled here");

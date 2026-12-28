@@ -37,6 +37,8 @@ public class PaymentService {
     @Transactional
     public Payment createMockCheckout(UUID userId, String requestReference, String idempotencyKey) {
         String key = validateCheckout(userId, requestReference, idempotencyKey);
+        Payment existing = existingAttempt(userId, requestReference, key, "MOCK");
+        if (existing != null) return existing;
         SalesOrder order = salesOrderService.createFromBuildRequest(userId, requestReference);
         if (!"PENDING_PAYMENT".equals(order.status())) {
             return repository.findSuccessfulByOrder(order.id())
@@ -51,7 +53,7 @@ public class PaymentService {
     public Payment createBankTransfer(UUID userId, String requestReference, String idempotencyKey) {
         bankTransferProperties.requireConfigured();
         String key = validateCheckout(userId, requestReference, idempotencyKey);
-        Payment active = repository.findActiveBankTransferByBuildRequest(userId, requestReference).orElse(null);
+        Payment active = existingAttempt(userId, requestReference, key, "BANK_TRANSFER");
         if (active != null) return active;
         OffsetDateTime expiresAt = OffsetDateTime.now().plusHours(bankTransferProperties.reservationHours());
         SalesOrder order = salesOrderService.createFromBuildRequest(userId, requestReference, expiresAt);
@@ -67,7 +69,7 @@ public class PaymentService {
     @Transactional
     public Payment createStripe(UUID userId, String requestReference, String idempotencyKey, OffsetDateTime expiresAt) {
         String key = validateCheckout(userId, requestReference, idempotencyKey);
-        Payment active = repository.findActiveStripeByBuildRequest(userId, requestReference).orElse(null);
+        Payment active = existingAttempt(userId, requestReference, key, "STRIPE");
         if (active != null) return active;
         SalesOrder order = salesOrderService.createFromBuildRequest(userId, requestReference, expiresAt);
         if (!"PENDING_PAYMENT".equals(order.status())) {
@@ -76,14 +78,31 @@ public class PaymentService {
         }
         founderDiscounts.reserve(order.id(), userId, expiresAt);
         order = salesOrderService.find(order.id());
-        return repository.createStripe(order, stripeReference(), key);
+        return repository.createStripe(order, stripeReference(), key, expiresAt);
+    }
+
+    private Payment existingAttempt(UUID userId, String reference, String key, String provider) {
+        UUID orderId = jdbc.query("""
+                SELECT s.id FROM sales_orders s JOIN build_requests b ON b.id = s.build_request_id
+                WHERE b.user_id = ? AND b.request_reference = ? FOR UPDATE OF s
+                """, (rs, row) -> rs.getObject(1, UUID.class), userId, reference).stream().findFirst().orElse(null);
+        if (orderId == null) return null;
+        Payment attempt = repository.existingAttempt(orderId, key).orElse(null);
+        if (attempt != null && !provider.equals(attempt.provider())) {
+            throw new IllegalStateException("Resume the existing payment in My Orders. Close it before changing payment method.");
+        }
+        return attempt;
     }
 
     private String validateCheckout(UUID userId, String requestReference, String idempotencyKey) {
         requireVerifiedEmail(userId);
         String key = requireIdempotencyKey(idempotencyKey);
-        Long owned = jdbc.queryForObject("SELECT COUNT(*) FROM build_requests WHERE user_id = ? AND request_reference = ?", Long.class, userId, requestReference);
-        if (owned == null || owned == 0) throw new IllegalArgumentException("Build request not found for this account");
+        // Serialise first checkout, delivery edits and cancellation even before an order exists.
+        boolean owned = !jdbc.queryForList("""
+                SELECT id FROM build_requests WHERE user_id = ? AND request_reference = ?
+                  AND status <> 'CANCELLED' FOR UPDATE
+                """, UUID.class, userId, requestReference).isEmpty();
+        if (!owned) throw new IllegalArgumentException("Build request not found for this account");
         Long completeAddress = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM build_requests b
                 JOIN build_delivery_details d ON d.build_request_id = b.id

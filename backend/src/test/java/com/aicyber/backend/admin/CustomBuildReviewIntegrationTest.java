@@ -71,9 +71,11 @@ class CustomBuildReviewIntegrationTest {
 
         request(customer, requestId, "REQ-" + requestId);
         assertEquals(before + 1, adminQueries.overview().customReviewsNeeded());
+        assertEquals(before + 1, reviews.pending().size());
 
         reviews.publish(requestId, reviewer, new CustomBuildReviewService.PublishQuote(249_900, null, null));
         assertEquals(before, adminQueries.overview().customReviewsNeeded());
+        assertEquals(before, reviews.pending().size());
     }
 
     @Test
