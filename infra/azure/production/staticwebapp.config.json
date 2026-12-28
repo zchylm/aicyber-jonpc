@@ -1,0 +1,6 @@
+{
+  "trailingSlash": "auto",
+  "globalHeaders": {
+    "X-Content-Type-Options": "nosniff"
+  }
+}

@@ -17,6 +17,10 @@ export default defineConfig({
   } : undefined,
   use: {
     browserName: 'chromium',
+    // Exercise the production bundle in CI without sending analytics or customer requests.
+    launchOptions: process.env.CI ? {
+      args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
+    } : undefined,
     channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL,
     viewport: { width: 1440, height: 1000 },
     trace: 'retain-on-failure',
